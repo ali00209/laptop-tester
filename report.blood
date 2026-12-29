@@ -1,0 +1,595 @@
+namespace stress_suite
+
+pub fn json_escape(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len() + 8u64)
+    for i in 0..s.len() {
+        let ch = s.byte(i)
+        if ch == '"' {
+            b.push_str("\\\"")
+        } else if ch == '\\' {
+            b.push_str("\\\\")
+        } else if ch == '\n' {
+            b.push_str("\\n")
+        } else if ch == '\r' {
+            b.push_str("\\r")
+        } else if ch == '\t' {
+            b.push_str("\\t")
+        } else if ch < 32u8 {
+            b.push_byte(' ')
+        } else {
+            b.push_byte(ch)
+        }
+    }
+    b.to_str() ?? ""
+}
+
+priv fn push_kv_str(mut b: std.bytes.Bytes, k: str, v: str, comma: bool) {
+    if comma { b.push_byte(',') }
+    b.push_byte('"')
+    b.push_str(json_escape(k))
+    b.push_str("\":\"")
+    b.push_str(json_escape(v))
+    b.push_byte('"')
+}
+
+priv fn push_kv_num(mut b: std.bytes.Bytes, k: str, num_str: str, comma: bool) {
+    if comma { b.push_byte(',') }
+    b.push_byte('"')
+    b.push_str(json_escape(k))
+    b.push_str("\":")
+    b.push_str(num_str)
+}
+
+priv fn push_kv_bool(mut b: std.bytes.Bytes, k: str, v: bool, comma: bool) {
+    push_kv_num(mut b, k, if v { "true" } else { "false" }, comma)
+}
+
+pub fn build_telemetry_json(
+    specs: SystemSpecs,
+    bat: BatteryInfo,
+    phases: [PhaseRecord],
+    samples: [TelemetrySample],
+    bat_test: BatteryTestSession,
+) -> str {
+    let b = std.bytes.Bytes.with_capacity(32768u64)
+    b.push_str("{\"SystemSpecs\":{")
+    push_kv_str(mut b, "ComputerName", specs.computer_name, false)
+    push_kv_str(mut b, "Manufacturer", specs.manufacturer, true)
+    push_kv_str(mut b, "Model", specs.model, true)
+    push_kv_str(mut b, "BIOS", specs.bios, true)
+    push_kv_str(mut b, "OS", specs.os, true)
+    push_kv_str(mut b, "CPU", specs.cpu, true)
+    push_kv_num(mut b, "Cores", "${specs.cores}", true)
+    push_kv_num(mut b, "Threads", "${specs.threads}", true)
+    push_kv_num(mut b, "BaseClockMHz", "${specs.base_mhz}", true)
+    push_kv_num(mut b, "RAM_GB", fmt_f64_1(specs.ram_gb), true)
+    push_kv_str(mut b, "GPU", specs.gpu, true)
+    push_kv_num(mut b, "GPU_VRAM_MB", "${specs.gpu_vram_mb}", true)
+    push_kv_str(mut b, "Disk", specs.disk, true)
+    push_kv_str(mut b, "TestStart", specs.test_start, true)
+    push_kv_str(mut b, "TestEnd", specs.test_end, true)
+    push_kv_num(mut b, "TotalDurationSec", fmt_f64_1(specs.total_duration_sec), true)
+    b.push_str("},\"Battery\":{")
+    push_kv_bool(mut b, "Present", bat.present, false)
+    push_kv_str(mut b, "Name", bat.name, true)
+    push_kv_str(mut b, "Manufacturer", bat.manufacturer, true)
+    push_kv_str(mut b, "SerialNumber", bat.serial_number, true)
+    push_kv_str(mut b, "Chemistry", bat.chemistry, true)
+    push_kv_num(mut b, "DesignCapacityMWh", "${bat.design_capacity_mwh}", true)
+    push_kv_num(mut b, "FullChargeMWh", "${bat.full_charge_mwh}", true)
+    push_kv_num(mut b, "HealthPct", fmt_f64_1(bat.health_pct), true)
+    push_kv_num(mut b, "WearPct", fmt_f64_1(bat.wear_pct), true)
+    push_kv_num(mut b, "CycleCount", "${bat.cycle_count}", true)
+    push_kv_num(mut b, "DesignVoltageMV", "${bat.design_voltage_mv}", true)
+    push_kv_num(mut b, "StartChargePct", "${bat.start_charge_pct}", true)
+    push_kv_num(mut b, "EndChargePct", "${bat.end_charge_pct}", true)
+    push_kv_num(mut b, "ChargeDeltaPct", "${bat.charge_delta_pct}", true)
+    push_kv_str(mut b, "PowerSource", bat.power_source, true)
+    push_kv_str(mut b, "HealthGrade", bat.health_grade, true)
+    push_kv_num(mut b, "EstStressLoadW", fmt_f64_1(bat.est_stress_load_w), true)
+    push_kv_num(mut b, "EstStressRuntimeMin", "${bat.est_stress_runtime_min}", true)
+    push_kv_num(mut b, "EstLightRuntimeMin", "${bat.est_light_runtime_min}", true)
+    b.push_str("},\"Phases\":[")
+
+    for i in 0..phases.len() {
+        let p = phases[i]
+        if i > 0u64 { b.push_byte(',') }
+        b.push_str("{")
+        push_kv_str(mut b, "Name", p.name, false)
+        push_kv_num(mut b, "StartSec", fmt_f64_1(p.start_sec), true)
+        push_kv_num(mut b, "EndSec", fmt_f64_1(p.end_sec), true)
+        b.push_str(",\"Result\":")
+        match p.work {
+            PhaseWork.Idle => b.push_str("null")
+            PhaseWork.Cpu => b.push_str(fmt_f64_1(p.cpu_mflops))
+            PhaseWork.Memory => {
+                b.push_str("{")
+                push_kv_num(mut b, "AllocatedGB", fmt_f64_2(p.mem.allocated_gb), false)
+                push_kv_num(mut b, "BandwidthGBs", fmt_f64_2(p.mem.bandwidth_gbs), true)
+                push_kv_num(mut b, "IntegrityErrors", "${p.mem.integrity_errors}", true)
+                push_kv_num(mut b, "TotalBytesProcessed", "${p.mem.total_bytes}", true)
+                b.push_str("}")
+            }
+            PhaseWork.Disk => {
+                b.push_str("{")
+                push_kv_num(mut b, "SeqWriteMBs", fmt_f64_1(p.disk.seq_write_mbs), false)
+                push_kv_num(mut b, "SeqReadMBs", fmt_f64_1(p.disk.seq_read_mbs), true)
+                push_kv_num(mut b, "Random4KIOPS", fmt_f64_0(p.disk.random_4k_iops), true)
+                push_kv_num(mut b, "TotalGBTransferred", fmt_f64_2(p.disk.total_gb), true)
+                b.push_str("}")
+            }
+            PhaseWork.Gpu => {
+                b.push_str("{")
+                push_kv_bool(mut b, "UsedD3D11", p.gpu.used_d3d11, false)
+                push_kv_str(mut b, "StatusMessage", p.gpu.status_msg, true)
+                push_kv_num(mut b, "TotalDispatches", "${p.gpu.total_dispatches}", true)
+                push_kv_num(mut b, "DispatchesPerSec", fmt_f64_1(p.gpu.dispatches_per_sec), true)
+                push_kv_num(mut b, "EstimatedGFLOPS", fmt_f64_1(p.gpu.estimated_gflops), true)
+                b.push_str("}")
+            }
+            PhaseWork.Combined => {
+                b.push_str("{")
+                push_kv_num(mut b, "CpuMFLOPS", fmt_f64_1(p.combined.cpu_mflops), false)
+                b.push_str(",\"Memory\":{")
+                push_kv_num(mut b, "AllocatedGB", fmt_f64_2(p.combined.mem.allocated_gb), false)
+                push_kv_num(mut b, "BandwidthGBs", fmt_f64_2(p.combined.mem.bandwidth_gbs), true)
+                push_kv_num(mut b, "IntegrityErrors", "${p.combined.mem.integrity_errors}", true)
+                push_kv_num(mut b, "TotalBytesProcessed", "${p.combined.mem.total_bytes}", true)
+                b.push_str("},\"Disk\":{")
+                push_kv_num(mut b, "SeqWriteMBs", fmt_f64_1(p.combined.disk.seq_write_mbs), false)
+                push_kv_num(mut b, "SeqReadMBs", fmt_f64_1(p.combined.disk.seq_read_mbs), true)
+                push_kv_num(mut b, "Random4KIOPS", fmt_f64_0(p.combined.disk.random_4k_iops), true)
+                push_kv_num(mut b, "TotalGBTransferred", fmt_f64_2(p.combined.disk.total_gb), true)
+                b.push_str("},\"GPU\":{")
+                push_kv_bool(mut b, "UsedD3D11", p.combined.gpu.used_d3d11, false)
+                push_kv_str(mut b, "StatusMessage", p.combined.gpu.status_msg, true)
+                push_kv_num(mut b, "TotalDispatches", "${p.combined.gpu.total_dispatches}", true)
+                push_kv_num(mut b, "DispatchesPerSec", fmt_f64_1(p.combined.gpu.dispatches_per_sec), true)
+                push_kv_num(mut b, "EstimatedGFLOPS", fmt_f64_1(p.combined.gpu.estimated_gflops), true)
+                b.push_str("}}")
+            }
+        }
+        b.push_str("}")
+    }
+
+    b.push_str("],\"Samples\":[")
+    for i in 0..samples.len() {
+        let s = samples[i]
+        if i > 0u64 { b.push_byte(',') }
+        b.push_str("{")
+        push_kv_num(mut b, "t", fmt_f64_1(s.t_sec), false)
+        push_kv_str(mut b, "ts", s.ts, true)
+        push_kv_str(mut b, "phase", s.phase, true)
+        push_kv_bool(mut b, "hwinfo", s.hwinfo_ok, true)
+        push_kv_num(mut b, "cpuTemp", fmt_f64_1(s.cpu_temp), true)
+        push_kv_bool(mut b, "hasCpuTemp", s.has_cpu_temp, true)
+        push_kv_num(mut b, "gpuTemp", fmt_f64_1(s.gpu_temp), true)
+        push_kv_bool(mut b, "hasGpuTemp", s.has_gpu_temp, true)
+        push_kv_num(mut b, "ssdTemp", fmt_f64_1(s.ssd_temp), true)
+        push_kv_bool(mut b, "hasSsdTemp", s.has_ssd_temp, true)
+        push_kv_num(mut b, "pchTemp", fmt_f64_1(s.pch_temp), true)
+        push_kv_num(mut b, "vrmTemp", fmt_f64_1(s.vrm_temp), true)
+        push_kv_num(mut b, "fanRpm", fmt_f64_0(s.fan_rpm), true)
+        push_kv_bool(mut b, "hasFan", s.has_fan, true)
+        push_kv_num(mut b, "cpuPower", fmt_f64_1(s.cpu_power_w), true)
+        push_kv_num(mut b, "gpuPower", fmt_f64_1(s.gpu_power_w), true)
+        push_kv_num(mut b, "cpuUsage", fmt_f64_1(s.cpu_usage), true)
+        push_kv_num(mut b, "gpuUsage", fmt_f64_1(s.gpu_usage), true)
+        push_kv_num(mut b, "ramLoad", fmt_f64_1(s.ram_load), true)
+        push_kv_num(mut b, "diskAct", fmt_f64_1(s.disk_activity), true)
+        push_kv_bool(mut b, "throttled", s.throttled, true)
+
+        // Include HWiNFO temps & fans maps for complete sensor table
+        b.push_str(",\"temps\":{")
+        let first_t = true
+        for j in 0..s.sensors.len() {
+            let sr = s.sensors[j]
+            if sr.sensor_type == 1u64 && !sr.label.contains("Distance to TjMAX") {
+                let key = "${sr.sensor_name} :: ${sr.label}"
+                push_kv_num(mut b, key, fmt_f64_1(sr.value), !first_t)
+                first_t = false
+            }
+        }
+        b.push_str("},\"fans\":{")
+        let first_f = true
+        for j in 0..s.sensors.len() {
+            let sr = s.sensors[j]
+            if sr.sensor_type == 3u64 {
+                let key = "${sr.sensor_name} :: ${sr.label}"
+                push_kv_num(mut b, key, fmt_f64_0(sr.value), !first_f)
+                first_f = false
+            }
+        }
+        b.push_str("}}")
+    }
+    b.push_str("],\"BatteryTest\":{")
+    push_kv_str(mut b, "Mode", battery_mode_label(bat_test.mode), false)
+    push_kv_bool(mut b, "IsCharging", bat_test.mode is .Charging, true)
+    push_kv_str(mut b, "StartedAt", bat_test.started_at, true)
+    push_kv_str(mut b, "EndedAt", bat_test.ended_at, true)
+    push_kv_num(mut b, "ElapsedSec", fmt_f64_1(bat_test.elapsed_sec), true)
+    push_kv_num(mut b, "IntervalSec", "${bat_test.interval_sec}", true)
+    push_kv_num(mut b, "StartPct", fmt_f64_1(bat_test.start_pct), true)
+    push_kv_num(mut b, "CurrentPct", fmt_f64_1(bat_test.current_pct), true)
+    push_kv_num(mut b, "RatePctPerHr", fmt_f64_1(bat_test.rate_pct_per_hr), true)
+    push_kv_num(mut b, "AvgRateW", fmt_f64_1(bat_test.avg_rate_w), true)
+    push_kv_num(mut b, "EstRemainingSec", "${bat_test.est_remaining_sec}", true)
+    push_kv_num(mut b, "EstFullRuntimeSec", "${bat_test.est_full_runtime_sec}", true)
+    push_kv_num(mut b, "EstTimeToFullSec", "${bat_test.est_time_to_full_sec}", true)
+    b.push_str(",\"Points\":[")
+    for i in 0..bat_test.points.len() {
+        let pt = bat_test.points[i]
+        if i > 0u64 { b.push_byte(',') }
+        b.push_str("{")
+        push_kv_num(mut b, "t", fmt_f64_1(pt.t_sec), false)
+        push_kv_str(mut b, "ts", pt.ts, true)
+        push_kv_num(mut b, "pct", fmt_f64_1(pt.level_pct), true)
+        push_kv_num(mut b, "mwh", "${pt.capacity_mwh}", true)
+        push_kv_num(mut b, "w", fmt_f64_1(pt.rate_w), true)
+        push_kv_num(mut b, "mv", "${pt.voltage_mv}", true)
+        push_kv_str(mut b, "state", pt.state, true)
+        b.push_str("}")
+    }
+    b.push_str("]}}")
+    b.to_str() ?? "{}"
+}
+
+pub fn build_html_report(
+    specs: SystemSpecs,
+    bat: BatteryInfo,
+    phases: [PhaseRecord],
+    samples: [TelemetrySample],
+    bat_test: BatteryTestSession,
+) -> str {
+    let data_json = build_telemetry_json(specs, bat, phases, samples, bat_test)
+    let b = std.bytes.Bytes.with_capacity(data_json.len() + 24576u64)
+    b.push_str(HTML_HEAD)
+    b.push_str(data_json)
+    b.push_str(HTML_TAIL)
+    b.to_str() ?? ""
+}
+
+priv const HTML_HEAD: str = r##"<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Blood Hardware Stress Test &amp; Thermal Report</title>
+<style>
+  :root {
+    --bg: #0d1117; --surface: #161b22; --surface-2: #21262d; --border: #30363d;
+    --text: #f0f6fc; --muted: #8b949e; --accent: #2563eb; --sky: #38bdf8; --green: #22c55e;
+    --amber: #f59e0b; --red: #ef4444; --purple: #a78bfa; --pink: #f472b6; --cyan: #2dd4bf;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; border-radius: 0 !important; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif; background: var(--bg); color: var(--text); line-height: 1.5; padding: 28px 24px 64px; }
+  .container { max-width: 1380px; margin: 0 auto; }
+  header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 16px; padding: 24px 28px; background: var(--surface); border: 1px solid var(--border); margin-bottom: 22px; }
+  header h1 { font-size: 1.7rem; font-weight: 700; letter-spacing: -0.02em; }
+  header .sub { color: var(--muted); font-size: 0.92rem; margin-top: 4px; }
+  .badge-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .badge { display: inline-flex; align-items: center; gap: 6px; padding: 4px 11px; font-size: 0.78rem; font-weight: 600; border: 1px solid var(--border); }
+  .badge.ok { background: #0f291a; color: #4ade80; border-color: #22c55e; }
+  .badge.warn { background: #2b1f0b; color: #fbbf24; border-color: #f59e0b; }
+  .badge.info { background: #0d2538; color: #7dd3fc; border-color: #38bdf8; }
+  .badge.danger { background: #2c1215; color: #f87171; border-color: #ef4444; }
+  .meta-box { text-align: right; font-size: 0.84rem; color: var(--muted); background: var(--surface-2); padding: 10px 14px; border: 1px solid var(--border); }
+  .meta-box strong { color: var(--text); }
+  .section-title { font-size: 1.15rem; font-weight: 700; margin: 28px 0 14px; display: flex; align-items: center; gap: 10px; }
+  .section-title .dot { width: 9px; height: 9px; background: var(--accent); display: inline-block; }
+  .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(205px, 1fr)); gap: 14px; }
+  .kpi { background: var(--surface); border: 1px solid var(--border); padding: 16px 18px; position: relative; overflow: hidden; }
+  .kpi::before { content: ""; position: absolute; top: 0; left: 0; right: 0; height: 3px; background: var(--kpi-color, var(--accent)); }
+  .kpi .label { font-size: 0.78rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  .kpi .val { font-size: 1.65rem; font-weight: 700; margin: 6px 0 2px; font-variant-numeric: tabular-nums; }
+  .kpi .detail { font-size: 0.8rem; color: var(--muted); }
+  .specs-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 12px; background: var(--surface); border: 1px solid var(--border); padding: 18px 20px; }
+  .spec-item { display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; background: var(--surface-2); border: 1px solid var(--border); }
+  .spec-item .k { font-size: 0.75rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  .spec-item .v { font-size: 0.92rem; font-weight: 600; }
+  .chart-grid { display: grid; grid-template-columns: 1fr; gap: 18px; }
+  @media (min-width: 1120px) { .chart-grid.two-col { grid-template-columns: 1fr 1fr; } }
+  .card { background: var(--surface); border: 1px solid var(--border); padding: 18px 20px; }
+  .card-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 12px; }
+  .card-head h3 { font-size: 1rem; font-weight: 600; }
+  .card-head .hint { font-size: 0.78rem; color: var(--muted); }
+  .legend { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 10px; font-size: 0.8rem; color: var(--muted); }
+  .legend-item { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; }
+  .legend-item.off { color: #4b5563; text-decoration: line-through; }
+  .swatch { width: 11px; height: 11px; display: inline-block; }
+  .chart-wrap { position: relative; width: 100%; height: 280px; }
+  canvas.chart { width: 100%; height: 100%; display: block; cursor: crosshair; }
+  .tooltip { position: fixed; pointer-events: none; z-index: 999; display: none; background: #0d1117; border: 1px solid #484f58; padding: 10px 13px; font-size: 0.8rem; min-width: 190px; }
+  .tooltip .tt-head { font-weight: 700; margin-bottom: 6px; padding-bottom: 5px; border-bottom: 1px solid var(--border); color: var(--sky); }
+  .tooltip .tt-row { display: flex; justify-content: space-between; gap: 14px; margin: 2px 0; font-variant-numeric: tabular-nums; }
+  .phase-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(255px, 1fr)); gap: 14px; }
+  .phase-card { background: var(--surface); border: 1px solid var(--border); padding: 16px 18px; display: flex; flex-direction: column; gap: 8px; }
+  .phase-card .ph-title { display: flex; justify-content: space-between; align-items: center; font-weight: 700; font-size: 0.98rem; }
+  .phase-card .ph-metric { font-size: 1.25rem; font-weight: 700; color: var(--sky); font-variant-numeric: tabular-nums; }
+  .phase-card .ph-rows { display: flex; flex-direction: column; gap: 4px; font-size: 0.83rem; color: var(--muted); }
+  .phase-card .ph-rows div { display: flex; justify-content: space-between; }
+  .phase-card .ph-rows strong { color: var(--text); font-variant-numeric: tabular-nums; }
+  .table-controls { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; align-items: center; }
+  .table-controls input { background: var(--surface-2); border: 1px solid var(--border); color: var(--text); padding: 7px 12px; font-size: 0.85rem; outline: none; min-width: 260px; }
+  .table-wrap { overflow-x: auto; border: 1px solid var(--border); }
+  table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+  th, td { padding: 10px 14px; text-align: left; border-bottom: 1px solid var(--border); }
+  th { background: var(--surface-2); color: var(--muted); font-weight: 600; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .temp-hot { color: #f87171; font-weight: 700; }
+  .temp-warm { color: #fbbf24; font-weight: 600; }
+  .temp-cool { color: #4ade80; font-weight: 600; }
+  .bat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 14px; }
+  .bat-bar-bg { width: 100%; height: 12px; background: var(--surface-2); overflow: hidden; margin: 10px 0 6px; border: 1px solid var(--border); }
+  .bat-bar-fill { height: 100%; }
+  footer { margin-top: 36px; text-align: center; font-size: 0.8rem; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="container">
+  <header>
+    <div>
+      <h1>Blood Hardware Stress Test &amp; Thermal Report</h1>
+      <div class="sub" id="subtitle"></div>
+      <div class="badge-row" id="badges"></div>
+    </div>
+    <div class="meta-box" id="metaBox"></div>
+  </header>
+  <div class="kpi-grid" id="kpiGrid"></div>
+  <div class="section-title"><span class="dot"></span>System Specifications</div>
+  <div class="specs-grid" id="specsGrid"></div>
+  <div id="batterySection" style="display:none;">
+    <div class="section-title"><span class="dot"></span>Battery Health &amp; Power Diagnostics</div>
+    <div class="bat-grid" id="batteryGrid"></div>
+  </div>
+  <div id="batteryTestSection" style="display:none;">
+    <div class="section-title"><span class="dot"></span>Battery Charge / Discharge Test — Level Over Time</div>
+    <div class="kpi-grid" id="batTestKpis" style="margin-bottom:14px;"></div>
+    <div class="card" style="margin-bottom:14px;">
+      <div class="card-head"><h3 id="batChartTitle">Battery Level Over Time (%)</h3><span class="hint">Hover for exact interval reading</span></div>
+      <div class="legend" id="legBat"></div>
+      <div class="chart-wrap"><canvas class="chart" id="chartBat"></canvas></div>
+    </div>
+    <div class="card">
+      <div class="table-wrap"><table><thead><tr><th>#</th><th>Time</th><th>Elapsed</th><th class="num">Level %</th><th class="num">Capacity (mWh)</th><th class="num">Power (W)</th><th class="num">Voltage (V)</th><th>State</th></tr></thead><tbody id="batTbody"></tbody></table></div>
+    </div>
+  </div>
+  <div class="section-title"><span class="dot"></span>Stress Test Phase Benchmarks</div>
+  <div class="phase-grid" id="phaseGrid"></div>
+  <div class="section-title"><span class="dot"></span>Interactive Thermal, Fan &amp; Utilization Telemetry</div>
+  <div class="chart-grid two-col">
+    <div class="card">
+      <div class="card-head"><h3>Temperatures Over Time (&deg;C)</h3><span class="hint">Click legend to toggle &bull; Hover for exact values</span></div>
+      <div class="legend" id="legTemp"></div>
+      <div class="chart-wrap"><canvas class="chart" id="chartTemp"></canvas></div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h3>Utilization (%) &amp; Package Power (W)</h3><span class="hint">CPU, GPU, RAM &amp; Package Power</span></div>
+      <div class="legend" id="legUtil"></div>
+      <div class="chart-wrap"><canvas class="chart" id="chartUtil"></canvas></div>
+    </div>
+  </div>
+  <div class="chart-grid" style="margin-top:18px;">
+    <div class="card">
+      <div class="card-head"><h3>System Fan Speed (RPM) vs CPU Temp (&deg;C)</h3><span class="hint">Cooling Curve Response</span></div>
+      <div class="legend" id="legFan"></div>
+      <div class="chart-wrap"><canvas class="chart" id="chartFan"></canvas></div>
+    </div>
+  </div>
+  <div class="section-title"><span class="dot"></span>Sensor Telemetry Summary</div>
+  <div class="card">
+    <div class="table-controls"><input type="text" id="sensorSearch" placeholder="Filter sensors (Core, GPU, SSD, Fan)..."></div>
+    <div class="table-wrap"><table><thead><tr><th>Category</th><th>Sensor Source</th><th>Metric</th><th class="num">Min</th><th class="num">Avg</th><th class="num">Peak</th><th>Peak Phase</th></tr></thead><tbody id="sensorTbody"></tbody></table></div>
+  </div>
+  <footer>Generated by Blood Hardware Stress Suite (Native Windows Blood + Direct3D 11 Compute + HWiNFO64 Telemetry).</footer>
+</div>
+<div class="tooltip" id="tooltip"></div>
+<script>
+const DATA = "##
+
+priv const HTML_TAIL: str = r##";
+(function() {
+  const specs = DATA.SystemSpecs, samples = DATA.Samples || [], phases = DATA.Phases || [], bat = DATA.Battery || null;
+  function statsOf(arr) {
+    const v = arr.filter(x => x !== null && x !== undefined && !isNaN(x));
+    if (!v.length) return { min: 0, avg: 0, max: 0 };
+    let mn = Infinity, mx = -Infinity, s = 0;
+    for (const x of v) { if (x < mn) mn = x; if (x > mx) mx = x; s += x; }
+    return { min: mn, avg: s / v.length, max: mx };
+  }
+  document.getElementById("subtitle").textContent = `${specs.Manufacturer} ${specs.Model} • ${specs.CPU} (${specs.Cores}C/${specs.Threads}T) • ${specs.RAM_GB} GB RAM • ${specs.GPU}`;
+  document.getElementById("metaBox").innerHTML = `<div><strong>Host:</strong> ${specs.ComputerName}</div><div><strong>Window:</strong> ${specs.TestStart} &rarr; ${specs.TestEnd}</div><div><strong>Duration:</strong> ${specs.TotalDurationSec}s (${samples.length} samples)</div>`;
+  const hasTemp = samples.some(s => s.hasCpuTemp);
+  const sCpuT = statsOf(samples.filter(s => s.hasCpuTemp).map(s => s.cpuTemp));
+  const sGpuT = statsOf(samples.filter(s => s.hasGpuTemp).map(s => s.gpuTemp));
+  const sSsdT = statsOf(samples.filter(s => s.hasSsdTemp).map(s => s.ssdTemp));
+  const sFan  = statsOf(samples.filter(s => s.hasFan).map(s => s.fanRpm));
+  const sPwr  = statsOf(samples.map(s => s.cpuPower));
+  const sCpuU = statsOf(samples.map(s => s.cpuUsage));
+  const throt = samples.filter(s => s.throttled).length;
+  const cpuP  = phases.find(p => p.Name === "CPU Stress");
+  const memP  = phases.find(p => p.Name === "Memory Stress");
+  const diskP = phases.find(p => p.Name === "Disk Stress");
+  const gpuP  = phases.find(p => p.Name === "GPU Stress");
+  const combP = phases.find(p => p.Name === "Combined Burn-In");
+  const memErr = (memP?.Result?.IntegrityErrors || 0) + (combP?.Result?.Memory?.IntegrityErrors || 0);
+  const badges = [
+    { cls: memErr === 0 ? "ok" : "danger", text: `Memory Integrity: ${memErr === 0 ? "PASS" : "FAIL"} (${memErr} Errors)` },
+    { cls: throt > 0 ? "warn" : "ok", text: throt > 0 ? `Thermal Throttling (${throt} samples)` : "No Thermal Throttling" },
+    { cls: hasTemp ? "info" : "warn", text: hasTemp ? "HWiNFO64 Telemetry Active" : "Windows Fallback Telemetry" }
+  ];
+  if (gpuP?.Result?.UsedD3D11) badges.push({ cls: "ok", text: `GPU D3D11: ${gpuP.Result.EstimatedGFLOPS} GFLOPS` });
+  if (bat && bat.Present) badges.push({ cls: bat.HealthPct >= 80 ? "ok" : "warn", text: `Battery: ${bat.HealthPct}% (${bat.HealthGrade})` });
+  document.getElementById("badges").innerHTML = badges.map(b => `<span class="badge ${b.cls}">${b.text}</span>`).join("");
+  const kpis = [
+    { label: "Peak CPU Temp", val: hasTemp ? `${sCpuT.max.toFixed(1)} °C` : "N/A", detail: hasTemp ? `Avg ${sCpuT.avg.toFixed(1)} °C` : "Start HWiNFO64 SM2", color: sCpuT.max >= 95 ? "var(--red)" : "var(--amber)" },
+    { label: "Peak GPU Temp", val: sGpuT.max > 0 ? `${sGpuT.max.toFixed(1)} °C` : "N/A", detail: sGpuT.max > 0 ? `Avg ${sGpuT.avg.toFixed(1)} °C` : specs.GPU, color: "var(--purple)" },
+    { label: "Peak SSD Temp", val: sSsdT.max > 0 ? `${sSsdT.max.toFixed(1)} °C` : "N/A", detail: sSsdT.max > 0 ? `Min ${sSsdT.min.toFixed(1)} °C` : "Drive telemetry", color: "var(--green)" },
+    { label: "Peak Fan Speed", val: sFan.max > 0 ? `${sFan.max.toFixed(0)} RPM` : "N/A", detail: sFan.max > 0 ? `Avg ${sFan.avg.toFixed(0)} RPM` : "EC fan sensor", color: "var(--accent)" },
+    { label: "Peak CPU Usage", val: `${sCpuU.max.toFixed(1)}%`, detail: `Peak Power ${sPwr.max.toFixed(1)} W`, color: "var(--pink)" },
+    { label: "Memory Bandwidth", val: `${memP?.Result?.BandwidthGBs || 0} GB/s`, detail: `${memErr} integrity errors`, color: "var(--cyan)" }
+  ];
+  document.getElementById("kpiGrid").innerHTML = kpis.map(k => `<div class="kpi" style="--kpi-color:${k.color}"><div class="label">${k.label}</div><div class="val">${k.val}</div><div class="detail">${k.detail}</div></div>`).join("");
+  const specItems = [["System", `${specs.Manufacturer} ${specs.Model} (BIOS ${specs.BIOS})`], ["OS", specs.OS], ["Processor", `${specs.CPU} (${specs.Cores}C/${specs.Threads}T)`], ["Memory", `${specs.RAM_GB} GB`], ["Graphics", `${specs.GPU}${specs.GPU_VRAM_MB ? " (" + specs.GPU_VRAM_MB + " MB VRAM)" : ""}`], ["Storage", specs.Disk]];
+  document.getElementById("specsGrid").innerHTML = specItems.map(([k,v]) => `<div class="spec-item"><span class="k">${k}</span><span class="v">${v}</span></div>`).join("");
+  if (bat && bat.Present) {
+    document.getElementById("batterySection").style.display = "block";
+    const bc = bat.HealthPct >= 80 ? "#22c55e" : (bat.HealthPct >= 60 ? "#f59e0b" : "#ef4444");
+    document.getElementById("batteryGrid").innerHTML = `
+      <div class="phase-card"><div class="ph-title"><span>Capacity &amp; Health</span><span class="badge info">${bat.HealthGrade}</span></div><div class="ph-metric" style="color:${bc}">${bat.HealthPct}% Health</div><div class="bat-bar-bg"><div class="bat-bar-fill" style="width:${Math.min(100,bat.HealthPct)}%;background:${bc}"></div></div><div class="ph-rows"><div><span>Full / Design</span><strong>${bat.FullChargeMWh} / ${bat.DesignCapacityMWh} mWh</strong></div><div><span>Wear / Cycles</span><strong>${bat.WearPct}% / ${bat.CycleCount}</strong></div></div></div>
+      <div class="phase-card"><div class="ph-title"><span>Hardware &amp; Power</span><span class="badge info">${bat.Chemistry}</span></div><div class="ph-metric">${bat.StartChargePct}% &rarr; ${bat.EndChargePct}%</div><div class="ph-rows"><div><span>Model</span><strong>${bat.Name} (${bat.Manufacturer})</strong></div><div><span>Power Source</span><strong>${bat.PowerSource}</strong></div><div><span>Est. Stress / Light</span><strong>${bat.EstStressRuntimeMin}m / ${bat.EstLightRuntimeMin}m</strong></div></div></div>`;
+  }
+  const cards = [];
+  if (cpuP && cpuP.Result !== null) cards.push({ title: cpuP.Name, badge: `${specs.Threads} Threads`, metric: `${cpuP.Result} MFLOPS`, rows: [["Duration", `${(cpuP.EndSec - cpuP.StartSec).toFixed(1)}s`]] });
+  if (memP && memP.Result) cards.push({ title: memP.Name, badge: `${memP.Result.IntegrityErrors} Errors`, metric: `${memP.Result.BandwidthGBs} GB/s`, rows: [["Allocated", `${memP.Result.AllocatedGB} GB`], ["Verified", `${(memP.Result.TotalBytesProcessed/1e9).toFixed(1)} GB`]] });
+  if (diskP && diskP.Result) cards.push({ title: diskP.Name, badge: "Storage", metric: `${diskP.Result.SeqWriteMBs} MB/s Write`, rows: [["Seq. Read", `${diskP.Result.SeqReadMBs} MB/s`], ["Random 4K", `${diskP.Result.Random4KIOPS} IOPS`], ["Transferred", `${diskP.Result.TotalGBTransferred} GB`]] });
+  if (gpuP && gpuP.Result) cards.push({ title: gpuP.Name, badge: "D3D11 Compute", metric: `${gpuP.Result.EstimatedGFLOPS} GFLOPS`, rows: [["Dispatches", `${gpuP.Result.TotalDispatches} (${gpuP.Result.DispatchesPerSec}/s)`], ["Status", gpuP.Result.StatusMessage]] });
+  if (combP && combP.Result) cards.push({ title: combP.Name, badge: "All 4 Active", metric: `${combP.Result.CpuMFLOPS} MF / ${combP.Result.GPU.EstimatedGFLOPS} GF`, rows: [["RAM", `${combP.Result.Memory.BandwidthGBs} GB/s (${combP.Result.Memory.IntegrityErrors} err)`], ["Disk", `${combP.Result.Disk.SeqWriteMBs} MB/s W / ${combP.Result.Disk.Random4KIOPS} IOPS`]] });
+  document.getElementById("phaseGrid").innerHTML = cards.map(c => `<div class="phase-card"><div class="ph-title"><span>${c.title}</span><span class="badge info">${c.badge}</span></div><div class="ph-metric">${c.metric}</div><div class="ph-rows">${c.rows.map(([k,v]) => `<div><span>${k}</span><strong>${v}</strong></div>`).join("")}</div></div>`).join("");
+  const tt = document.getElementById("tooltip");
+  function makeChart(cid, lid, cfg) {
+    const cv = document.getElementById(cid), lg = document.getElementById(lid);
+    const series = cfg.series.map(s => ({ ...s, on: true }));
+    let hIdx = -1;
+    function drawLg() {
+      lg.innerHTML = series.map((s,i) => `<span class="legend-item ${s.on?"":"off"}" data-i="${i}"><span class="swatch" style="background:${s.color}"></span>${s.name}</span>`).join("");
+      lg.querySelectorAll(".legend-item").forEach(el => { el.onclick = () => { const i = +el.dataset.i; series[i].on = !series[i].on; drawLg(); draw(); }; });
+    }
+    function draw() {
+      const r = cv.parentElement.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+      cv.width = Math.max(300, Math.floor(r.width * dpr)); cv.height = Math.max(180, Math.floor(r.height * dpr));
+      const ctx = cv.getContext("2d"); ctx.scale(dpr, dpr);
+      const W = r.width, H = r.height, pL = 48, pR = cfg.rightAxis ? 54 : 16, pT = 20, pB = 28, pW = W - pL - pR, pH = H - pT - pB;
+      const maxT = samples.length ? Math.max(1, samples[samples.length-1].t) : 1;
+      const xOf = t => pL + (t / maxT) * pW;
+      const yL = v => pT + pH - ((v - cfg.yMin) / Math.max(1, cfg.yMax - cfg.yMin)) * pH;
+      const yR = v => pT + pH - ((v - (cfg.rMin||0)) / Math.max(1, (cfg.rMax||100) - (cfg.rMin||0))) * pH;
+      ctx.clearRect(0, 0, W, H);
+      ctx.strokeStyle = "#21262d"; ctx.lineWidth = 1; ctx.font = "11px Segoe UI, sans-serif";
+      for (let i = 0; i <= 5; i++) {
+        const y = pT + (pH/5)*i; ctx.beginPath(); ctx.moveTo(pL, y); ctx.lineTo(W-pR, y); ctx.stroke();
+        ctx.fillStyle = "#8b9bb4"; ctx.textAlign = "right";
+        ctx.fillText(Math.round(cfg.yMax - ((cfg.yMax-cfg.yMin)/5)*i) + (cfg.yUnit||""), pL - 6, y + 4);
+        if (cfg.rightAxis) { ctx.textAlign = "left"; ctx.fillText(Math.round((cfg.rMax||100) - (((cfg.rMax||100)-(cfg.rMin||0))/5)*i) + (cfg.rUnit||""), W-pR+6, y+4); }
+      }
+      for (const s of series) {
+        if (!s.on) continue;
+        ctx.strokeStyle = s.color; ctx.lineWidth = s.w || 2; ctx.beginPath(); let st = false;
+        for (let i = 0; i < samples.length; i++) {
+          const v = s.data[i]; if (v === null || isNaN(v)) continue;
+          const x = xOf(samples[i].t), y = (s.right ? yR : yL)(v);
+          if (!st) { ctx.moveTo(x, y); st = true; } else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      }
+      if (hIdx >= 0 && hIdx < samples.length) {
+        const x = xOf(samples[hIdx].t);
+        ctx.strokeStyle = "#8b949e"; ctx.beginPath(); ctx.moveTo(x, pT); ctx.lineTo(x, pT+pH); ctx.stroke();
+      }
+    }
+    cv.addEventListener("mousemove", e => {
+      if (!samples.length) return;
+      const r = cv.getBoundingClientRect(), mx = e.clientX - r.left, pL = 48, pR = cfg.rightAxis ? 54 : 16;
+      if (mx < pL || mx > r.width - pR) { hIdx = -1; tt.style.display = "none"; draw(); return; }
+      const maxT = Math.max(1, samples[samples.length-1].t), tH = ((mx - pL) / (r.width - pL - pR)) * maxT;
+      let best = 0, bd = Infinity;
+      for (let i = 0; i < samples.length; i++) { const d = Math.abs(samples[i].t - tH); if (d < bd) { bd = d; best = i; } }
+      hIdx = best; draw();
+      const smp = samples[best];
+      let h = `<div class="tt-head">${smp.phase} &bull; ${smp.t}s (${smp.ts})</div>`;
+      for (const s of series) { if (!s.on) continue; const v = s.data[best]; if (v === null || isNaN(v)) continue; h += `<div class="tt-row"><span>${s.name}</span><strong>${v.toFixed(1)}${s.unit||""}</strong></div>`; }
+      tt.innerHTML = h; tt.style.display = "block"; tt.style.left = Math.min(window.innerWidth-260, e.clientX+14)+"px"; tt.style.top = Math.min(window.innerHeight-200, e.clientY+12)+"px";
+    });
+    cv.addEventListener("mouseleave", () => { hIdx = -1; tt.style.display = "none"; draw(); });
+    drawLg(); draw(); window.addEventListener("resize", draw);
+  }
+  makeChart("chartTemp", "legTemp", { yMin: 25, yMax: 108, yUnit: "°C", series: [
+    { name: "CPU Package", color: "#ef4444", w: 2.4, unit: "°C", data: samples.map(s => s.hasCpuTemp ? s.cpuTemp : null) },
+    { name: "GPU Core", color: "#a78bfa", w: 2.0, unit: "°C", data: samples.map(s => s.hasGpuTemp ? s.gpuTemp : null) },
+    { name: "SSD Drive", color: "#22c55e", w: 2.0, unit: "°C", data: samples.map(s => s.hasSsdTemp ? s.ssdTemp : null) }
+  ]});
+  makeChart("chartUtil", "legUtil", { yMin: 0, yMax: 105, yUnit: "%", rightAxis: true, rMin: 0, rMax: 80, rUnit: "W", series: [
+    { name: "CPU Usage", color: "#38bdf8", w: 2.2, unit: "%", data: samples.map(s => s.cpuUsage) },
+    { name: "GPU Usage", color: "#a78bfa", w: 2.0, unit: "%", data: samples.map(s => s.gpuUsage) },
+    { name: "RAM Load", color: "#2dd4bf", w: 1.8, unit: "%", data: samples.map(s => s.ramLoad) },
+    { name: "CPU Power", color: "#f472b6", w: 2.0, unit: "W", right: true, data: samples.map(s => s.cpuPower) }
+  ]});
+  makeChart("chartFan", "legFan", { yMin: 0, yMax: Math.max(5500, sFan.max + 500), yUnit: "", rightAxis: true, rMin: 30, rMax: 105, rUnit: "°C", series: [
+    { name: "Fan RPM", color: "#38bdf8", w: 2.4, unit: " RPM", data: samples.map(s => s.hasFan ? s.fanRpm : null) },
+    { name: "CPU Temp", color: "#ef4444", w: 1.8, unit: "°C", right: true, data: samples.map(s => s.hasCpuTemp ? s.cpuTemp : null) }
+  ]});
+  const rows = [];
+  if (samples.length) {
+    for (const k of Object.keys(samples[0].temps || {})) {
+      const [src, lbl] = k.split(" :: "), vals = samples.map(s => s.temps?.[k] ?? null), st = statsOf(vals);
+      let pp = "-", mv = -Infinity; for (let i=0;i<samples.length;i++) if (vals[i]!==null && vals[i]>mv) { mv=vals[i]; pp=samples[i].phase; }
+      rows.push({ cat: "Temperature", src, lbl, unit: " °C", min: st.min, avg: st.avg, max: st.max, pp });
+    }
+    for (const k of Object.keys(samples[0].fans || {})) {
+      const [src, lbl] = k.split(" :: "), vals = samples.map(s => s.fans?.[k] ?? null), st = statsOf(vals);
+      let pp = "-", mv = -Infinity; for (let i=0;i<samples.length;i++) if (vals[i]!==null && vals[i]>mv) { mv=vals[i]; pp=samples[i].phase; }
+      rows.push({ cat: "Fan", src, lbl, unit: " RPM", min: st.min, avg: st.avg, max: st.max, pp });
+    }
+  }
+  function renderTbl() {
+    const q = (document.getElementById("sensorSearch").value || "").toLowerCase();
+    const f = rows.filter(r => !q || r.src.toLowerCase().includes(q) || r.lbl.toLowerCase().includes(q));
+    document.getElementById("sensorTbody").innerHTML = f.map(r => {
+      const cls = r.cat === "Temperature" ? (r.max >= 95 ? "temp-hot" : (r.max >= 80 ? "temp-warm" : "temp-cool")) : "";
+      return `<tr><td><span class="badge info">${r.cat}</span></td><td>${r.src}</td><td><strong>${r.lbl}</strong></td><td class="num">${r.min.toFixed(1)}${r.unit}</td><td class="num">${r.avg.toFixed(1)}${r.unit}</td><td class="num ${cls}">${r.max.toFixed(1)}${r.unit}</td><td>${r.pp}</td></tr>`;
+    }).join("");
+  }
+  document.getElementById("sensorSearch").oninput = renderTbl;
+  renderTbl();
+
+  const bt = DATA.BatteryTest;
+  if (bt && bt.Points && bt.Points.length > 0) {
+    document.getElementById("batteryTestSection").style.display = "block";
+    document.getElementById("batChartTitle").textContent = `${bt.Mode} — Battery Level Over Time (%)`;
+    const fmtHms = s => {
+      const n = Math.max(0, Math.floor(s || 0));
+      const h = Math.floor(n/3600), m = Math.floor((n%3600)/60), sec = n%60;
+      return `${String(h).padStart(2,"0")}:${String(m).padStart(2,"0")}:${String(sec).padStart(2,"0")}`;
+    };
+    const fmtRt = s => {
+      if (!s || s <= 0) return "N/A";
+      const h = Math.floor(s/3600), m = Math.floor((s%3600)/60);
+      return h > 0 ? `${h}h ${m}m` : `${m} min`;
+    };
+    const delta = (bt.CurrentPct - bt.StartPct).toFixed(1);
+    const bkpis = [
+      { label: "Started At", val: bt.StartedAt || "-", detail: `Start Level ${bt.StartPct}%`, color: "var(--accent)" },
+      { label: "Elapsed Time", val: fmtHms(bt.ElapsedSec), detail: `${bt.Points.length} intervals (${bt.IntervalSec}s)`, color: "var(--cyan)" },
+      { label: "Current Level", val: `${bt.CurrentPct}%`, detail: `Delta ${delta >= 0 ? "+" : ""}${delta}% (${bt.RatePctPerHr}%/hr)`, color: bt.IsCharging ? "var(--green)" : "var(--amber)" },
+      { label: bt.IsCharging ? "Est. Time to 100%" : "Est. Runtime", val: bt.IsCharging ? fmtRt(bt.EstTimeToFullSec) : fmtRt(bt.EstRemainingSec), detail: bt.IsCharging ? `Avg ${bt.AvgRateW} W` : `100%->0%: ${fmtRt(bt.EstFullRuntimeSec)}`, color: "var(--purple)" }
+    ];
+    document.getElementById("batTestKpis").innerHTML = bkpis.map(k => `<div class="kpi" style="--kpi-color:${k.color}"><div class="label">${k.label}</div><div class="val">${k.val}</div><div class="detail">${k.detail}</div></div>`).join("");
+    const bpts = bt.Points;
+    const cv = document.getElementById("chartBat"), lg = document.getElementById("legBat");
+    const col = bt.IsCharging ? "#22c55e" : "#f59e0b";
+    lg.innerHTML = `<span class="legend-item"><span class="swatch" style="background:${col}"></span>Battery Level (%)</span><span class="legend-item"><span class="swatch" style="background:#f472b6"></span>Power Rate (W)</span>`;
+    function drawBat() {
+      const r = cv.parentElement.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+      cv.width = Math.max(300, Math.floor(r.width*dpr)); cv.height = Math.max(180, Math.floor(r.height*dpr));
+      const ctx = cv.getContext("2d"); ctx.scale(dpr, dpr);
+      const W = r.width, H = r.height, pL = 48, pR = 24, pT = 18, pB = 28, pW = W-pL-pR, pH = H-pT-pB;
+      const maxT = Math.max(1, bpts[bpts.length-1].t);
+      const xOf = t => pL + (t/maxT)*pW, yOf = v => pT + pH - (v/100)*pH;
+      ctx.clearRect(0,0,W,H); ctx.strokeStyle = "#21262d"; ctx.font = "11px Segoe UI, sans-serif";
+      for (let i=0;i<=4;i++) {
+        const y = pT+(pH/4)*i; ctx.beginPath(); ctx.moveTo(pL,y); ctx.lineTo(W-pR,y); ctx.stroke();
+        ctx.fillStyle = "#8b9bb4"; ctx.textAlign = "right"; ctx.fillText(`${100-i*25}%`, pL-6, y+4);
+      }
+      ctx.strokeStyle = col; ctx.lineWidth = 2.6; ctx.beginPath();
+      bpts.forEach((p,i) => { const x = xOf(p.t), y = yOf(p.pct); if (i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y); });
+      ctx.stroke();
+      bpts.forEach(p => { ctx.fillStyle = col; ctx.fillRect(xOf(p.t)-3, yOf(p.pct)-3, 6, 6); });
+    }
+    drawBat(); window.addEventListener("resize", drawBat);
+    document.getElementById("batTbody").innerHTML = bpts.map((p,i) => `<tr><td>${i+1}</td><td>${p.ts}</td><td>${fmtHms(p.t)}</td><td class="num"><strong>${p.pct.toFixed(1)}%</strong></td><td class="num">${p.mwh}</td><td class="num">${p.w >= 0 ? "+" : ""}${p.w.toFixed(1)} W</td><td class="num">${(p.mv/1000).toFixed(2)} V</td><td>${p.state}</td></tr>`).join("");
+  }
+})();
+</script>
+</body>
+</html>
+"##

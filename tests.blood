@@ -1,0 +1,202 @@
+namespace stress_suite
+
+test "build_plan presets cover expected phases" {
+    let full = build_plan(.FullSuite)
+    assert full.len() == 11u64
+    assert full[0].name == "Baseline (Idle)"
+    assert full[1].work is .Cpu
+    assert full[3].work is .Memory
+    assert full[5].work is .Disk
+    assert full[7].work is .Gpu
+    assert full[9].work is .Combined
+
+    let quick = build_plan(.QuickSuite)
+    assert quick.len() == 8u64
+
+    let gpu_only = build_plan(.GpuOnly)
+    assert gpu_only.len() == 3u64
+    assert gpu_only[1].work is .Gpu
+}
+
+test "compute_alloc_mb clamps within safe bounds" {
+    assert compute_alloc_mb(16000u64, 65u64, 6144u64) == 6144u32
+    assert compute_alloc_mb(4000u64, 65u64, 6144u64) == 2600u32
+    assert compute_alloc_mb(500u64, 65u64, 6144u64) == 1024u32
+}
+
+test "formatting and stats helpers" {
+    assert fmt_f64_0(99.6) == "100"
+    assert fmt_f64_1(45.26) == "45.3"
+    assert fmt_f64_2(15.934) == "15.93"
+    assert fmt_u64_commas(35581u64) == "35,581"
+    assert fmt_u64_commas(1234567u64) == "1,234,567"
+    assert fmt_duration_min(95u64) == "1h 35m"
+
+    let st = StatSummary {}
+    st = stats_add(st, 50.0)
+    st = stats_add(st, 80.0)
+    st = stats_add(st, 100.0)
+    assert st.count == 3u64
+    assert st.min == 50.0
+    assert st.max == 100.0
+}
+
+test "parse_telemetry_text parses META and HWiNFO sensors" {
+    let raw = "META\t1\t42.5\t61.0\t5200\t88\t1\t10:15:30\nSENS\t1\tCPU DTS\tCPU Package\tC\t76.50\t45.00\t98.00\nSENS\t3\tEC\tSystem Fan\tRPM\t4200.00\t0.00\t4900.00\nSENS\t5\tCPU\tCPU Package Power\tW\t38.40\t4.00\t55.00\n"
+    let smp = parse_telemetry_text(raw, 12.0, "CPU Stress")
+    assert smp.hwinfo_ok
+    assert smp.has_cpu_temp
+    assert smp.cpu_temp == 76.5
+    assert smp.has_fan
+    assert smp.fan_rpm == 4200.0
+    assert smp.cpu_power_w == 38.4
+    assert smp.sensors.len() == 3u64
+}
+
+test "parse_telemetry_text handles native Windows PDH, ACPI, NVMe, and NVML rows" {
+    let raw = "META\t0\t28.4\t52.0\t7100\t95\t1\t10:20:00\nSENS\t1\tWindows ACPI\tACPI Thermal Zone\tC\t31.50\t31.50\t31.50\nSENS\t1\tWindows Storage\tDrive Temperature\tC\t39.00\t39.00\t39.00\nSENS\t6\tWindows PDH\tCPU Effective Clock\tMHz\t3250.00\t3250.00\t3250.00\nSENS\t7\tWindows PDH\tGPU D3D Usage\t%\t18.50\t18.50\t18.50\nSENS\t8\tWindows PDH\tRead Rate\tMB/s\t145.20\t145.20\t145.20\nSENS\t8\tWindows PDH\tWrite Rate\tMB/s\t62.10\t62.10\t62.10\n"
+    let smp = parse_telemetry_text(raw, 4.0, "Idle")
+    assert !smp.hwinfo_ok
+    assert smp.has_cpu_temp
+    assert smp.cpu_temp_is_acpi
+    assert smp.cpu_temp == 31.5
+    assert smp.has_ssd_temp
+    assert smp.ssd_temp == 39.0
+    assert smp.cpu_clock_mhz == 3250.0
+    assert smp.gpu_usage == 18.5
+    assert smp.disk_read_mbs == 145.2
+    assert smp.disk_write_mbs == 62.1
+    assert smp.sensors.len() == 6u64
+}
+
+test "json_escape and html report generation" {
+    assert json_escape("a\"b\\c\nd") == "a\\\"b\\\\c\\nd"
+    let specs = SystemSpecs { computer_name: "TEST-BOX", cpu: "Test CPU", cores: 6u64, threads: 12u64, ram_gb: 16.0 }
+    let bat = BatteryInfo { present: true, name: "BAT0", health_pct: 85.0, wear_pct: 15.0, design_capacity_mwh: 68000u64, full_charge_mwh: 57800u64, health_grade: "Good" }
+    let phases: Vec<PhaseRecord> = [PhaseRecord { name: "CPU Stress", work: .Cpu, start_sec: 0.0, end_sec: 10.0, cpu_mflops: 820.5, completed: true }]
+    let samples: Vec<TelemetrySample> = [TelemetrySample { t_sec: 1.0, ts: "10:00:01", phase: "CPU Stress", hwinfo_ok: true, cpu_temp: 82.0, has_cpu_temp: true, cpu_usage: 99.5, ram_load: 45.0 }]
+    let bt = BatteryTestSession {
+        mode: .Charging
+        started_at: "2026-12-28 22:30:00"
+        ended_at: "2026-12-28 22:35:00"
+        elapsed_sec: 300.0
+        interval_sec: 15u64
+        start_pct: 40.0
+        current_pct: 45.0
+        points: [
+            BatteryPoint { t_sec: 0.0, ts: "22:30:00", level_pct: 40.0, capacity_mwh: 24000u64, rate_w: 36.0, voltage_mv: 15800u64, state: "Charging" },
+            BatteryPoint { t_sec: 300.0, ts: "22:35:00", level_pct: 45.0, capacity_mwh: 27000u64, rate_w: 35.5, voltage_mv: 16050u64, state: "Charging" },
+        ]
+    }
+    let html = build_html_report(specs, bat, phases.view_of(), samples.view_of(), bt)
+    assert html.contains("<!DOCTYPE html>")
+    assert html.contains("TEST-BOX")
+    assert html.contains("820.5")
+    assert html.contains("BatteryTest")
+    assert html.contains("2026-12-28 22:30:00")
+    assert html.contains("</html>")
+}
+
+test "battery live parsing, elapsed formatting, and runtime estimators" {
+    assert fmt_elapsed_hms(0.0) == "00:00:00"
+    assert fmt_elapsed_hms(3665.0) == "01:01:05"
+    assert fmt_runtime_sec(5400) == "1h 30m"
+    assert fmt_runtime_sec(900) == "15 min"
+    assert fmt_runtime_sec(-1) == "Calculating..."
+
+    let raw_chg = "present=1\nac_online=1\ncharging=1\ndischarging=0\ncharge_pct=62\ncapacity_mwh=37200\nvoltage_mv=16120\nrate_mw=38500\nhas_rate=1\nos_life_sec=-1\nstate=Charging\n"
+    let bl = parse_battery_live_text(raw_chg, 60000u64)
+    assert bl.present
+    assert bl.charging
+    assert bl.level_pct == 62.0
+    assert bl.rate_w == 38.5
+
+    // Charging from 50% -> 60% in 600s = +60 %/hr -> 40% left = 2400s (40 min)
+    let (chg_rate, _, _, to_full) = compute_battery_estimates(.Charging, 600.0, 50.0, 60.0, 60000u64, 36.0, true, -1)
+    assert chg_rate > 59.0 && chg_rate < 61.0
+    assert to_full >= 2395 && to_full <= 2405
+
+    // Discharging from 80% -> 70% in 1800s = -20 %/hr -> 70% left = 12600s (3.5h), 100%->0% = 18000s (5h)
+    let (dcg_rate, rem, full_rt, _) = compute_battery_estimates(.DischargingIdle, 1800.0, 80.0, 70.0, 60000u64, -12.0, true, -1)
+    assert dcg_rate < -19.0 && dcg_rate > -21.0
+    assert rem >= 12590 && rem <= 12610
+    assert full_rt >= 17990 && full_rt <= 18010
+}
+
+test "diagnostics: dead pixel, refresh poll, keyboard NKRO, and touchpad tracking" {
+    assert dead_pixel_pattern_name(0u64).contains("Red")
+    assert dead_pixel_pattern_name(9u64).contains("Grid")
+
+    let rf = parse_refresh_poll_text("running=1\nmeasured_hz=60.02\navg_ms=16.66\nmin_ms=16.10\nmax_ms=17.20\njitter_ms=1.10\nframes=120\ndropped=0\nrecent=16.6,16.7,16.5\n")
+    assert rf.running
+    assert rf.frames == 120u64
+    assert rf.recent_ms.len() == 3u64
+
+    let d = DiagState {
+        kb_held: Vec.filled<u8>(256u64, 0u8)
+        kb_prev: Vec.filled<u8>(256u64, 0u8)
+        kb_tested: Vec.filled<u8>(256u64, 0u8)
+    }
+    let keys = Vec.filled<u8>(256u64, 0u8)
+    keys[0x41u64] = 1u8 // A
+    keys[0x53u64] = 1u8 // S
+    keys[0x44u64] = 1u8 // D
+    step_keyboard_poll(mut d, keys.view_of())
+    assert d.kb_held_count == 3u64
+    assert d.kb_max_rollover == 3u64
+    assert d.kb_total_presses == 3u64
+    let (hit, total) = count_keyboard_tested(d.kb_tested.view_of())
+    assert hit == 3u64
+    assert total >= 70u64
+    assert vk_name(0x20u64) == "SPACE"
+
+    // Touchpad events outside pad bounds must be ignored
+    handle_tp_down(mut d, 0u8, -10.0, 50.0, 940.0, 300.0)
+    handle_tp_move(mut d, 999.0, 50.0, 940.0, 300.0)
+    assert d.tp_left_clicks == 0u64
+    assert !d.tp_inside
+
+    // Events inside pad bounds track position, clicks, distance, trail, and scroll
+    handle_tp_move(mut d, 100.0, 100.0, 940.0, 300.0)
+    handle_tp_down(mut d, 0u8, 100.0, 100.0, 940.0, 300.0)
+    handle_tp_move(mut d, 130.0, 140.0, 940.0, 300.0)
+    handle_tp_up(mut d, 0u8)
+    handle_tp_down(mut d, 1u8, 130.0, 140.0, 940.0, 300.0)
+    handle_tp_wheel(mut d, -12.0, -24.0)
+    assert d.tp_inside
+    assert d.tp_left_clicks == 1u64
+    assert d.tp_right_clicks == 1u64
+    assert d.tp_scroll_up == 1u64
+    assert d.tp_scroll_left == 1u64
+    assert d.tp_total_dist_px > 49.0 && d.tp_total_dist_px < 51.0
+    assert d.tp_trail.len() == 1u64
+    handle_tp_leave(mut d)
+    assert !d.tp_inside
+
+    // Microphone poll parser
+    let mp = parse_mic_poll_text("running=1\nrecording=0\nplaying=0\nrec_sec=4.00\ncount=1\nname=Array Mic\nstatus=Listening\nrms=24.5\npeak=48.2\nmax_peak=61.0\ndbfs=-12.2\nclipping=0\nwave=0.1,-0.2,0.35,-0.15\n")
+    assert mp.running
+    assert mp.device_name == "Array Mic"
+    assert mp.rms_pct == 24.5
+    assert mp.wave.len() == 4u64
+}
+
+test "parse_hwinfo_launch_text handles all launch states" {
+    let ok = parse_hwinfo_launch_text("status=connected\ninstalled=1\npath=C:\\Program Files\\HWiNFO64\\HWiNFO64.EXE\nmsg=HWiNFO64 Shared Memory active.\n")
+    assert ok.status is .Connected
+    assert ok.installed
+    assert ok.exe_path.contains("HWiNFO64.EXE")
+
+    let sm2 = parse_hwinfo_launch_text("status=no_sm2\ninstalled=1\npath=C:\\Program Files\\HWiNFO64\\HWiNFO64.EXE\nmsg=Enable Shared Memory Support.\n")
+    assert sm2.status is .NeedsSm2
+    assert sm2.installed
+
+    let lf = parse_hwinfo_launch_text("status=launch_failed\ninstalled=1\npath=C:\\HWiNFO64\\HWiNFO64.EXE\nmsg=Failed to launch.\n")
+    assert lf.status is .LaunchFailed
+    assert lf.installed
+
+    let nf = parse_hwinfo_launch_text("status=not_found\ninstalled=0\npath=\nmsg=HWiNFO64 not found.\n")
+    assert nf.status is .NotFound
+    assert !nf.installed
+    assert nf.message.contains("not found")
+}

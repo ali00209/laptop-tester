@@ -1,0 +1,377 @@
+namespace stress_suite
+
+priv fn draw_grid_lines(mut c: ui.canvas.Ctx, pad_l: f32, pad_r: f32, pad_t: f32, pad_b: f32, steps: u64) {
+    let w = c.bounds.w
+    let h = c.bounds.h
+    let plot_h = h - pad_t - pad_b
+    let grid_st = ui.canvas.StrokeStyle {
+        width: 1.0
+        ink: p_grid()
+    }
+    for i in 0..=steps {
+        let frac = i.to_f32() / steps.to_f32()
+        let y = pad_t + plot_h * frac
+        c.line(ui.canvas.Pt.new(pad_l, y), ui.canvas.Pt.new(w - pad_r, y), grid_st)
+    }
+}
+
+priv fn draw_series_line(
+    mut c: ui.canvas.Ctx,
+    vals: [f64],
+    y_min: f64,
+    y_max: f64,
+    color: ui.Color,
+    width: f32,
+    pad_l: f32,
+    pad_r: f32,
+    pad_t: f32,
+    pad_b: f32,
+    max_segs: u64,
+) {
+    let n = vals.len()
+    if n < 2u64 { return }
+    let plot_w = c.bounds.w - pad_l - pad_r
+    let plot_h = c.bounds.h - pad_t - pad_b
+    if plot_w <= 2.0 || plot_h <= 2.0 { return }
+    let span = if (y_max - y_min) > 0.001 { y_max - y_min } else { 1.0 }
+    let step = if n > max_segs { (n / max_segs) + 1u64 } else { 1u64 }
+
+    let st = ui.canvas.StrokeStyle {
+        width
+        ink: color
+    }
+    let last_denom = (n - 1u64).to_f32()
+    let prev_x: f32 = 0.0
+    let prev_y: f32 = 0.0
+    let has_prev = false
+
+    let i: u64 = 0u64
+    while i < n {
+        let v = vals[i]
+        let clamped = std.num.clamp<f64>(v, y_min, y_max)
+        let norm = ((clamped - y_min) / span).to_f32()
+        let x = pad_l + (i.to_f32() / last_denom) * plot_w
+        let y = pad_t + plot_h - norm * plot_h
+        if has_prev {
+            c.line(ui.canvas.Pt.new(prev_x, prev_y), ui.canvas.Pt.new(x, y), st)
+        }
+        prev_x = x
+        prev_y = y
+        has_prev = true
+        if i + step >= n && i != n - 1u64 {
+            i = n - 1u64
+        } else {
+            i += step
+        }
+    }
+}
+
+/// Paints the live temperature chart (CPU, GPU, SSD) with a 100 C TjMAX reference line.
+pub fn paint_temp_chart(
+    mut c: ui.canvas.Ctx,
+    cpu_temps: [f64],
+    gpu_temps: [f64],
+    ssd_temps: [f64],
+) {
+    let pad_l: f32 = 10.0
+    let pad_r: f32 = 10.0
+    let pad_t: f32 = 10.0
+    let pad_b: f32 = 10.0
+    let y_min: f64 = 25.0
+    let y_max: f64 = 108.0
+
+    draw_grid_lines(mut c, pad_l, pad_r, pad_t, pad_b, 4u64)
+
+    let plot_h = c.bounds.h - pad_t - pad_b
+    let tj_norm = ((100.0 - y_min) / (y_max - y_min)).to_f32()
+    let tj_y = pad_t + plot_h - tj_norm * plot_h
+    let tj_st = ui.canvas.StrokeStyle {
+        width: 1.2
+        ink: p_red_btn()
+        dash_period: 8.0
+        dash_duty: 0.5
+        caps: ui.CAP_DASH
+    }
+    c.line(ui.canvas.Pt.new(pad_l, tj_y), ui.canvas.Pt.new(c.bounds.w - pad_r, tj_y), tj_st)
+
+    draw_series_line(mut c, ssd_temps, y_min, y_max, p_green(), 2.0, pad_l, pad_r, pad_t, pad_b, 70u64)
+    draw_series_line(mut c, gpu_temps, y_min, y_max, p_purple(), 2.0, pad_l, pad_r, pad_t, pad_b, 70u64)
+    draw_series_line(mut c, cpu_temps, y_min, y_max, p_red(), 2.4, pad_l, pad_r, pad_t, pad_b, 70u64)
+}
+
+/// Paints live utilization (%) and package power (scaled 0..80W) curves.
+pub fn paint_util_power_chart(
+    mut c: ui.canvas.Ctx,
+    cpu_use: [f64],
+    gpu_use: [f64],
+    ram_use: [f64],
+    pwr_w: [f64],
+) {
+    let pad_l: f32 = 10.0
+    let pad_r: f32 = 10.0
+    let pad_t: f32 = 10.0
+    let pad_b: f32 = 10.0
+
+    draw_grid_lines(mut c, pad_l, pad_r, pad_t, pad_b, 4u64)
+
+    draw_series_line(mut c, ram_use, 0.0, 100.0, p_cyan(), 1.8, pad_l, pad_r, pad_t, pad_b, 55u64)
+    draw_series_line(mut c, gpu_use, 0.0, 100.0, p_purple(), 2.0, pad_l, pad_r, pad_t, pad_b, 55u64)
+    draw_series_line(mut c, pwr_w, 0.0, 80.0, p_pink(), 2.0, pad_l, pad_r, pad_t, pad_b, 55u64)
+    draw_series_line(mut c, cpu_use, 0.0, 100.0, p_sky(), 2.4, pad_l, pad_r, pad_t, pad_b, 55u64)
+}
+
+/// Paints live Fan RPM curve.
+pub fn paint_fan_chart(mut c: ui.canvas.Ctx, fan_rpms: [f64]) {
+    let pad_l: f32 = 10.0
+    let pad_r: f32 = 10.0
+    let pad_t: f32 = 10.0
+    let pad_b: f32 = 10.0
+
+    draw_grid_lines(mut c, pad_l, pad_r, pad_t, pad_b, 4u64)
+
+    let max_rpm: f64 = 5500.0
+    for i in 0..fan_rpms.len() {
+        if fan_rpms[i] > max_rpm { max_rpm = fan_rpms[i] + 500.0 }
+    }
+    draw_series_line(mut c, fan_rpms, 0.0, max_rpm, p_sky(), 2.4, pad_l, pad_r, pad_t, pad_b, 200u64)
+}
+
+/// Paints Battery Level Over Time (0% - 100%) with 25% grid lines and a dashed safety-floor line.
+pub fn paint_battery_level_chart(
+    mut c: ui.canvas.Ctx,
+    levels: [f64],
+    is_charging: bool,
+    safety_floor_pct: f64,
+) {
+    let pad_l: f32 = 12.0
+    let pad_r: f32 = 12.0
+    let pad_t: f32 = 12.0
+    let pad_b: f32 = 12.0
+
+    draw_grid_lines(mut c, pad_l, pad_r, pad_t, pad_b, 4u64)
+
+    let plot_h = c.bounds.h - pad_t - pad_b
+    let floor_norm = (std.num.clamp<f64>(safety_floor_pct, 0.0, 100.0) / 100.0).to_f32()
+    let floor_y = pad_t + plot_h - floor_norm * plot_h
+    let floor_st = ui.canvas.StrokeStyle {
+        width: 1.2
+        ink: p_red_btn()
+        dash_period: 8.0
+        dash_duty: 0.5
+        caps: ui.CAP_DASH
+    }
+    c.line(ui.canvas.Pt.new(pad_l, floor_y), ui.canvas.Pt.new(c.bounds.w - pad_r, floor_y), floor_st)
+
+    let line_col = if is_charging { p_green() } else { p_amber() }
+    draw_series_line(mut c, levels, 0.0, 100.0, line_col, 2.8, pad_l, pad_r, pad_t, pad_b, 200u64)
+}
+
+/// Paints a high-contrast alignment grid for dead-pixel & uniformity inspection.
+pub fn paint_pixel_grid(mut c: ui.canvas.Ctx) {
+    let w = c.bounds.w
+    let h = c.bounds.h
+    let st = ui.canvas.StrokeStyle {
+        width: 1.0
+        ink: p_border_strong()
+    }
+    let cols: u64 = 24u64
+    let rows: u64 = 14u64
+    for i in 0..=cols {
+        let x = (i.to_f32() / cols.to_f32()) * w
+        c.line(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x, h), st)
+    }
+    for j in 0..=rows {
+        let y = (j.to_f32() / rows.to_f32()) * h
+        c.line(ui.canvas.Pt.new(0.0, y), ui.canvas.Pt.new(w, y), st)
+    }
+    let cx = w * 0.5
+    let cy = h * 0.5
+    let cross_st = ui.canvas.StrokeStyle { width: 2.0, ink: p_red() }
+    c.line(ui.canvas.Pt.new(cx - 28.0, cy), ui.canvas.Pt.new(cx + 28.0, cy), cross_st)
+    c.line(ui.canvas.Pt.new(cx, cy - 28.0), ui.canvas.Pt.new(cx, cy + 28.0), cross_st)
+}
+
+/// Paints GPU-timed VSync motion bars (1x, 0.5x, 0.25x speed) to visually test refresh rate, judder & ghosting.
+pub fn paint_refresh_motion(mut c: ui.canvas.Ctx, t_ns: u64, speed_mult: f32) {
+    let w = c.bounds.w
+    let h = c.bounds.h
+    if w <= 20.0 || h <= 20.0 { return }
+
+    let ruler_st = ui.canvas.StrokeStyle { width: 1.0, ink: p_grid() }
+    for i in 1u64..12u64 {
+        let x = (i.to_f32() / 12.0) * w
+        c.line(ui.canvas.Pt.new(x, 8.0), ui.canvas.Pt.new(x, h - 8.0), ruler_st)
+    }
+
+    let div_st = ui.canvas.StrokeStyle { width: 1.0, ink: p_border() }
+    c.line(ui.canvas.Pt.new(0.0, h * 0.333), ui.canvas.Pt.new(w, h * 0.333), div_st)
+    c.line(ui.canvas.Pt.new(0.0, h * 0.666), ui.canvas.Pt.new(w, h * 0.666), div_st)
+
+    let sec = (t_ns % 1000000000000u64).to_f64() / 1000000000.0
+    let bar_w: f32 = 44.0
+    let span = w + bar_w
+
+    let speeds: [f64; 3] = [480.0 * speed_mult.to_f64(), 240.0 * speed_mult.to_f64(), 120.0 * speed_mult.to_f64()]
+    let colors: [ui.Color; 3] = [p_accent(), p_green(), p_amber()]
+    let track_h = h / 3.0
+    for row in 0u64..3u64 {
+        let cy = track_h * row.to_f32() + track_h * 0.5
+        let travel = sec * speeds[row]
+        let span_f64 = span.to_f64()
+        let wrapped = travel - (travel / span_f64).to_u64().to_f64() * span_f64
+        let x0 = wrapped.to_f32() - bar_w
+        let x1 = x0 + bar_w
+        let bar_st = ui.canvas.StrokeStyle { width: track_h * 0.52, ink: colors[row] }
+        c.line(ui.canvas.Pt.new(x0, cy), ui.canvas.Pt.new(x1, cy), bar_st)
+        let edge_st = ui.canvas.StrokeStyle { width: 3.0, ink: p_white() }
+        c.line(ui.canvas.Pt.new(x1, cy - track_h * 0.30), ui.canvas.Pt.new(x1, cy + track_h * 0.30), edge_st)
+    }
+}
+
+/// Paints DWM VSync frame-time stability chart (ms) with dashed target frame-time line.
+pub fn paint_frame_time_chart(mut c: ui.canvas.Ctx, recent_ms: [f64], target_ms: f64) {
+    let pad_l: f32 = 10.0
+    let pad_r: f32 = 10.0
+    let pad_t: f32 = 10.0
+    let pad_b: f32 = 10.0
+    let y_max: f64 = std.num.max<f64>(35.0, target_ms * 2.2)
+
+    draw_grid_lines(mut c, pad_l, pad_r, pad_t, pad_b, 4u64)
+
+    let plot_h = c.bounds.h - pad_t - pad_b
+    let tgt_norm = (std.num.clamp<f64>(target_ms, 0.0, y_max) / y_max).to_f32()
+    let tgt_y = pad_t + plot_h - tgt_norm * plot_h
+    let tgt_st = ui.canvas.StrokeStyle {
+        width: 1.2
+        ink: p_green()
+        dash_period: 8.0
+        dash_duty: 0.5
+        caps: ui.CAP_DASH
+    }
+    c.line(ui.canvas.Pt.new(pad_l, tgt_y), ui.canvas.Pt.new(c.bounds.w - pad_r, tgt_y), tgt_st)
+
+    draw_series_line(mut c, recent_ms, 0.0, y_max, p_sky(), 2.2, pad_l, pad_r, pad_t, pad_b, 180u64)
+}
+
+@derive(Copy, Eq)
+pub enum PadCursorState {
+    Outside
+    Hover
+    Pressed
+}
+
+@derive(Copy)
+pub struct PadViewSpec {
+    pub cur_nx: f32
+    pub cur_ny: f32
+    pub scroll_x: f32
+    pub scroll_y: f32
+    pub cursor_state: PadCursorState
+}
+
+/// Paints interactive touchpad tracking pad with sharp coordinate grid, scroll indicators, pointer trail, and cursor square.
+pub fn paint_touchpad_canvas(mut c: ui.canvas.Ctx, trail: [TouchPt], spec: PadViewSpec) {
+    let w = c.bounds.w
+    let h = c.bounds.h
+    if w <= 10.0 || h <= 10.0 { return }
+
+    let grid_st = ui.canvas.StrokeStyle { width: 1.0, ink: p_grid() }
+    for i in 1u64..8u64 {
+        let x = (i.to_f32() / 8.0) * w
+        c.line(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x, h), grid_st)
+    }
+    for j in 1u64..4u64 {
+        let y = (j.to_f32() / 4.0) * h
+        c.line(ui.canvas.Pt.new(0.0, y), ui.canvas.Pt.new(w, y), grid_st)
+    }
+
+    // Live vertical & horizontal scroll indicator tracks on right & bottom edges
+    let track_st = ui.canvas.StrokeStyle { width: 4.0, ink: p_surface2() }
+    let thumb_st = ui.canvas.StrokeStyle { width: 4.0, ink: p_purple() }
+    let vx = w - 6.0
+    let vt_top: f32 = 12.0
+    let vt_bot = h - 16.0
+    c.line(ui.canvas.Pt.new(vx, vt_top), ui.canvas.Pt.new(vx, vt_bot), track_st)
+    let v_span = (vt_bot - vt_top) - 36.0
+    let vy0 = vt_top + std.num.clamp<f32>(spec.scroll_y, 0.0, 1.0) * (if v_span > 1.0 { v_span } else { 1.0 })
+    c.line(ui.canvas.Pt.new(vx, vy0), ui.canvas.Pt.new(vx, vy0 + 36.0), thumb_st)
+
+    let hy = h - 6.0
+    let ht_l: f32 = 12.0
+    let ht_r = w - 16.0
+    c.line(ui.canvas.Pt.new(ht_l, hy), ui.canvas.Pt.new(ht_r, hy), track_st)
+    let h_span = (ht_r - ht_l) - 64.0
+    let hx0 = ht_l + std.num.clamp<f32>(spec.scroll_x, 0.0, 1.0) * (if h_span > 1.0 { h_span } else { 1.0 })
+    c.line(ui.canvas.Pt.new(hx0, hy), ui.canvas.Pt.new(hx0 + 64.0, hy), thumb_st)
+
+    let n = trail.len()
+    if n >= 2u64 {
+        let start = if n > 160u64 { n - 160u64 } else { 0u64 }
+        for i in (start + 1u64)..n {
+            let a = trail[i - 1u64]
+            let b = trail[i]
+            let ax = a.x * w
+            let ay = a.y * h
+            let bx = b.x * w
+            let by = b.y * h
+            let dx = bx - ax
+            let dy = by - ay
+            if dx * dx + dy * dy < 40000.0 {
+                let col = if b.pressed { p_green() } else { p_sky() }
+                let seg_st = ui.canvas.StrokeStyle { width: if b.pressed { 3.2 } else { 2.0 }, ink: col }
+                c.line(ui.canvas.Pt.new(ax, ay), ui.canvas.Pt.new(bx, by), seg_st)
+            }
+        }
+    }
+
+    if !(spec.cursor_state is .Outside) {
+        let pressed = spec.cursor_state is .Pressed
+        let cx = std.num.clamp<f32>(spec.cur_nx, 0.0, 1.0) * w
+        let cy = std.num.clamp<f32>(spec.cur_ny, 0.0, 1.0) * h
+        let col = if pressed { p_green() } else { p_accent_border() }
+        let s: f32 = if pressed { 12.0 } else { 9.0 }
+        let box_st = ui.canvas.StrokeStyle { width: 2.2, ink: col }
+        // Square reticle (0 radius!)
+        c.line(ui.canvas.Pt.new(cx - s, cy - s), ui.canvas.Pt.new(cx + s, cy - s), box_st)
+        c.line(ui.canvas.Pt.new(cx + s, cy - s), ui.canvas.Pt.new(cx + s, cy + s), box_st)
+        c.line(ui.canvas.Pt.new(cx + s, cy + s), ui.canvas.Pt.new(cx - s, cy + s), box_st)
+        c.line(ui.canvas.Pt.new(cx - s, cy + s), ui.canvas.Pt.new(cx - s, cy - s), box_st)
+        let ch_st = ui.canvas.StrokeStyle { width: 1.0, ink: p_border_strong() }
+        c.line(ui.canvas.Pt.new(cx - 22.0, cy), ui.canvas.Pt.new(cx + 22.0, cy), ch_st)
+        c.line(ui.canvas.Pt.new(cx, cy - 22.0), ui.canvas.Pt.new(cx, cy + 22.0), ch_st)
+    }
+}
+
+/// Paints a live 64-bin microphone oscilloscope waveform (-1.0..+1.0).
+pub fn paint_mic_waveform(mut c: ui.canvas.Ctx, wave: [f64], clipping: bool) {
+    let w = c.bounds.w
+    let h = c.bounds.h
+    if w <= 20.0 || h <= 20.0 { return }
+    let pad_x: f32 = 10.0
+    let pad_y: f32 = 10.0
+    let plot_w = w - pad_x * 2.0
+    let plot_h = h - pad_y * 2.0
+    let mid_y = h * 0.5
+
+    let axis_st = ui.canvas.StrokeStyle { width: 1.0, ink: p_grid_mid() }
+    c.line(ui.canvas.Pt.new(pad_x, mid_y), ui.canvas.Pt.new(w - pad_x, mid_y), axis_st)
+    let env_st = ui.canvas.StrokeStyle { width: 1.0, ink: p_grid() }
+    c.line(ui.canvas.Pt.new(pad_x, pad_y + plot_h * 0.25), ui.canvas.Pt.new(w - pad_x, pad_y + plot_h * 0.25), env_st)
+    c.line(ui.canvas.Pt.new(pad_x, pad_y + plot_h * 0.75), ui.canvas.Pt.new(w - pad_x, pad_y + plot_h * 0.75), env_st)
+
+    let n = wave.len()
+    if n < 2u64 { return }
+    let col = if clipping { p_red() } else { p_sky() }
+    let st = ui.canvas.StrokeStyle { width: 2.4, ink: col }
+    let denom = (n - 1u64).to_f32()
+    let half_h = plot_h * 0.46
+    for i in 1u64..n {
+        let v0 = std.num.clamp<f64>(wave[i - 1u64], -1.0, 1.0).to_f32()
+        let v1 = std.num.clamp<f64>(wave[i], -1.0, 1.0).to_f32()
+        let x0 = pad_x + ((i - 1u64).to_f32() / denom) * plot_w
+        let x1 = pad_x + (i.to_f32() / denom) * plot_w
+        let y0 = mid_y - v0 * half_h
+        let y1 = mid_y - v1 * half_h
+        c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), st)
+    }
+}

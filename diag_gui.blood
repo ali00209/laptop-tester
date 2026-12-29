@@ -1,0 +1,659 @@
+namespace stress_suite
+
+/// Full-window solid color / pixel-grid overlay for inspecting dead or stuck pixels.
+pub fn draw_dead_pixel_overlay(s: AppState, mut v: ui.View<Msg>) {
+    let d = s.diag
+    let pat = d.dp_pattern % 10u64
+    let bg_col = dead_pixel_pattern_color(pat)
+    let bg_st = v.style(ui.Style { bg: .Some(bg_col), radius: 0.0, opacity: 1.0 })
+
+    v.stack("dp_full_root", ui.Box { w: .Fill, h: .Fill, style: bg_st }) { mut v =>
+        let hit_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), radius: 0.0 })
+        v.button_box("dp_click_next", "", .Fill, .Fill, hit_st, Msg.DpNextPattern)
+
+        if pat == 9u64 {
+            v.canvas_static("dp_grid_cv", ui.Size { w: 1920.0, h: 1080.0 }) { mut c =>
+                paint_pixel_grid(mut c)
+            }
+        }
+
+        if d.dp_show_hud {
+            let hud_wrap = v.style(ui.Style { pad: ui.Insets.all(16.0), radius: 0.0, opacity: 1.0 })
+            v.col("dp_hud_wrap", ui.Box { w: .Hug, h: .Hug, style: hud_wrap }) { mut v =>
+                let hud_st = v.style(ui.Style {
+                    bg: .Some(p_surface())
+                    border: .Some(p_border_strong())
+                    border_w: 1.0
+                    radius: 0.0
+                    pad: ui.Insets.xy(14.0, 10.0)
+                    opacity: 1.0
+                })
+                v.col("dp_hud", ui.Box { w: .Hug, h: .Hug, gap: 8.0, style: hud_st }) { mut v =>
+                    let t_st = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
+                    let h_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(p_muted()), opacity: 1.0 })
+                    v.text("t", "Dead Pixel Test — ${dead_pixel_pattern_name(pat)} (${pat + 1u64}/10)", t_st)
+                    v.text("h", "Click anywhere or press Space / Right Arrow for next color  |  ESC to exit", h_st)
+                    v.row("dp_hud_btns", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }) { mut v =>
+                        sharp_button(mut v, "prev", "Prev", SharpBtnSpec { kind: .Secondary, state: .Enabled, size: .Sm }, Msg.DpPrevPattern)
+                        sharp_button(mut v, "next", "Next Color", SharpBtnSpec { kind: .Primary, state: .Enabled, size: .Sm }, Msg.DpNextPattern)
+                        sharp_button(mut v, "hide", "Hide HUD", SharpBtnSpec { kind: .Secondary, state: .Enabled, size: .Sm }, Msg.DpToggleHud)
+                        sharp_button(mut v, "exit", "Exit Test (ESC)", SharpBtnSpec { kind: .Danger, state: .Enabled, size: .Sm }, Msg.DpToggleOverlay)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_dead_pixel_panel(s: AppState, mut v: ui.View<Msg>) {
+    let d = s.diag
+    let card_st = sharp_card_style(mut v)
+
+    v.col("dp_ctrl", ui.Box { w: .Fill, h: .Hug, gap: 12.0, style: card_st }) { mut v =>
+        v.row("dp_top", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 12.0 }) { mut v =>
+            v.col("dp_t", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                let h_st = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
+                let sub_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(p_muted()), opacity: 1.0 })
+                v.text("h", "Dead & Stuck Pixel Display Inspector", h_st)
+                v.text("sub", "Launch full-window or fullscreen solid color fills to spot dead (always black), hot (always white), or stuck (R/G/B) subpixels.", sub_st)
+            }
+            v.row("dp_acts", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                sharp_button(mut v, "dp_launch", "Launch Full-Window Test", SharpBtnSpec { kind: .Primary, state: .Enabled, size: .Md }, Msg.DpToggleOverlay)
+            }
+        }
+
+        v.row("dp_meta", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+            v.row("dp_sw", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                sharp_toggle(mut v, "dp_auto", "Auto-Cycle (3s)", d.dp_auto_cycle, Msg.DpToggleAutoCycle)
+                let vtone: SharpTone = if d.dp_verdict == "PASS (0 Defects)" { .Ok } else if d.dp_verdict == "Defect Found" { .Danger } else { .Neutral }
+                sharp_badge(mut v, "dp_v", "VERDICT: ${d.dp_verdict}", vtone)
+            }
+            v.row("dp_vbtns", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }) { mut v =>
+                let pass_st: SharpBtnState = if d.dp_verdict == "PASS (0 Defects)" { .Selected } else { .Enabled }
+                let fail_st: SharpBtnState = if d.dp_verdict == "Defect Found" { .Selected } else { .Enabled }
+                sharp_button(mut v, "dp_pass", "Mark Pass", SharpBtnSpec { kind: .Secondary, state: pass_st, size: .Sm }, Msg.DpSetVerdict { pass: true })
+                sharp_button(mut v, "dp_fail", "Mark Defect Found", SharpBtnSpec { kind: .Danger, state: fail_st, size: .Sm }, Msg.DpSetVerdict { pass: false })
+            }
+        }
+
+        let p_labels: [str; 10] = ["Red", "Green", "Blue", "White", "Black", "Cyan", "Magenta", "Yellow", "Gray", "Grid"]
+        sharp_tabs(mut v, "dp_pats", p_labels, d.dp_pattern) { idx =>
+            Msg.DpSelectPattern { idx }
+        }
+
+        let sw_col = dead_pixel_pattern_color(d.dp_pattern)
+        let sw_st = v.style(ui.Style { bg: .Some(sw_col), border: .Some(p_border_strong()), border_w: 1.0, radius: 0.0, opacity: 1.0 })
+        v.stack("dp_prev_box", ui.Box { w: .Fill, h: .Fixed { pt: 220.0 }, style: sw_st }) { mut v =>
+            if d.dp_pattern == 9u64 {
+                v.canvas_static("dp_prev_grid", ui.Size { w: 940.0, h: 220.0 }) { mut c =>
+                    paint_pixel_grid(mut c)
+                }
+            }
+            let cap_st = v.style(ui.Style {
+                bg: .Some(p_surface())
+                hover_bg: .Some(p_surface_hover())
+                pressed_bg: .Some(p_accent())
+                color: .Some(p_text())
+                border: .Some(p_border_strong())
+                border_w: 1.0
+                font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+                radius: 0.0
+                pad: ui.Insets.xy(14.0, 8.0)
+                opacity: 1.0
+            })
+            v.row("dp_prev_bar", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.button_styled("dp_open_big", "Preview: ${dead_pixel_pattern_name(d.dp_pattern)}  —  Click to Inspect Full Window", cap_st, Msg.DpToggleOverlay)
+            }
+        }
+    }
+}
+
+priv fn draw_refresh_rate_panel(s: AppState, mut v: ui.View<Msg>) {
+    let d = s.diag
+    let disp = d.display
+    let rf = d.rf_poll
+    let card_st = sharp_card_style(mut v)
+
+    v.col("rf_ctrl", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: card_st }) { mut v =>
+        v.row("rf_top", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 12.0 }) { mut v =>
+            v.col("rf_h", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                let h_st = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
+                let sub_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(p_muted()), opacity: 1.0 })
+                v.text("h", "Display Refresh Rate & Frame-Pacing Test", h_st)
+                v.text("sub", "${disp.monitor}  |  ${disp.width}x${disp.height} @ ${disp.hz} Hz (${disp.bpp}-bit)  |  DWM Exact: ${fmt_f64_2(disp.dwm_hz)} Hz", sub_st)
+            }
+            v.row("rf_btns", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                sharp_button(mut v, "rf_go", "Start VSync Probe", SharpBtnSpec { kind: .Primary, state: if rf.running { .Disabled } else { .Enabled }, size: .Md }, Msg.RfStartProbe)
+                sharp_button(mut v, "rf_stop", "Stop Probe", SharpBtnSpec { kind: .Danger, state: if rf.running { .Enabled } else { .Disabled }, size: .Md }, Msg.RfStopProbe)
+            }
+        }
+        v.row("rf_spd", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+            let lbl_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD), color: .Some(p_muted()), opacity: 1.0 })
+            v.text("lbl", "MOTION SPEED:", lbl_st)
+            let sp_idx: u64 = if d.rf_speed_mult >= 2.5 { 2u64 } else if d.rf_speed_mult >= 1.5 { 1u64 } else { 0u64 }
+            let sp_labels: [str; 3] = ["1x Normal", "2x Fast", "3x Ultra"]
+            sharp_tabs(mut v, "rf_sp_tabs", sp_labels, sp_idx) { idx =>
+                Msg.RfSetSpeed { mult: idx + 1u64 }
+            }
+        }
+    }
+
+    let kpi_cols: [ui.GridTrack; 4] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }]
+    v.grid("rf_kpis", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, kpi_cols) { mut v =>
+        draw_kpi_card(mut v, "rk1", KpiSpec {
+            label: "MONITOR / DWM HZ"
+            value: "${fmt_f64_2(disp.dwm_hz)} Hz"
+            detail: "Configured ${disp.hz} Hz (${fmt_f64_2(disp.dwm_frame_ms)} ms)"
+            accent: p_sky()
+        })
+        draw_kpi_card(mut v, "rk2", KpiSpec {
+            label: "MEASURED VSYNC FPS"
+            value: if rf.frames > 0u64 { "${fmt_f64_2(rf.measured_hz)} FPS" } else { "Idle" }
+            detail: "${rf.frames} frames sampled"
+            accent: p_green()
+        })
+        draw_kpi_card(mut v, "rk3", KpiSpec {
+            label: "AVG FRAME TIME"
+            value: if rf.frames > 0u64 { "${fmt_f64_2(rf.avg_ms)} ms" } else { "-" }
+            detail: "Min ${fmt_f64_1(rf.min_ms)} / Max ${fmt_f64_1(rf.max_ms)} ms"
+            accent: p_cyan()
+        })
+        draw_kpi_card(mut v, "rk4", KpiSpec {
+            label: "JITTER / DROPPED"
+            value: if rf.frames > 0u64 { "${rf.dropped} drops" } else { "0 drops" }
+            detail: "Spread: ${fmt_f64_2(rf.jitter_ms)} ms"
+            accent: if rf.dropped > 0u64 { p_amber() } else { p_purple() }
+        })
+    }
+
+    v.col("rf_motion_card", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: card_st }) { mut v =>
+        let h_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
+        let sub_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(p_muted()), opacity: 1.0 })
+        v.text("h", "Live VSync Motion Blur & Ghosting Strip (Top = 1x, Mid = 0.5x, Bottom = 0.25x)", h_st)
+        v.text("sub", "Track the crisp white leading edge with your eyes — smooth motion confirms clean VSync pacing; smearing reveals panel response time.", sub_st)
+        let cv_st = v.style(ui.Style { bg: .Some(p_bg()), border: .Some(p_border()), border_w: 1.0, radius: 0.0, opacity: 1.0 })
+        let mult = d.rf_speed_mult
+        v.canvas_styled("rf_motion_cv", ui.Size { w: 940.0, h: 170.0 }, cv_st) { mut c, t =>
+            paint_refresh_motion(mut c, t.ns, mult)
+        }
+    }
+
+    v.col("rf_ft_card", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: card_st }) { mut v =>
+        let h_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
+        v.text("h", "Measured DWM VSync Frame Time (ms) — Green Dashed = Target (${fmt_f64_2(disp.dwm_frame_ms)} ms)", h_st)
+        let cv_st = v.style(ui.Style { bg: .Some(p_bg()), border: .Some(p_border()), border_w: 1.0, radius: 0.0, opacity: 1.0 })
+        v.canvas_static_styled("rf_ft_cv", ui.Size { w: 940.0, h: 135.0 }, cv_st) { mut c =>
+            paint_frame_time_chart(mut c, rf.recent_ms.view_of(), disp.dwm_frame_ms)
+        }
+    }
+}
+
+priv fn draw_camera_panel(s: AppState, mut v: ui.View<Msg>) {
+    let d = s.diag
+    let cam = d.cam_poll
+    let card_st = sharp_card_style(mut v)
+
+    v.col("cam_ctrl", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: card_st }) { mut v =>
+        v.row("cam_top", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 12.0 }) { mut v =>
+            v.col("cam_h", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                let h_st = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
+                let sub_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(p_muted()), opacity: 1.0 })
+                v.text("h", "Webcam & Video Capture Diagnostic (Windows Media Foundation)", h_st)
+                v.text("sub", cam.status, sub_st)
+            }
+            v.row("cam_btns", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                sharp_button(mut v, "cam_start", "Start Camera Preview", SharpBtnSpec { kind: .Primary, state: if cam.running || cam.device_count == 0u64 { .Disabled } else { .Enabled }, size: .Md }, Msg.CamStart)
+                sharp_button(mut v, "cam_stop", "Stop Camera", SharpBtnSpec { kind: .Danger, state: if cam.running { .Enabled } else { .Disabled }, size: .Md }, Msg.CamStop)
+                sharp_button(mut v, "cam_scan", "Re-Scan", SharpBtnSpec { kind: .Secondary, state: if cam.running { .Disabled } else { .Enabled }, size: .Md }, Msg.CamReprobe)
+            }
+        }
+        sharp_toggle(mut v, "cam_mir", "Mirror Horizontal Flip", d.cam_mirror, Msg.CamToggleMirror)
+    }
+
+    let kpi_cols: [ui.GridTrack; 4] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }]
+    v.grid("cam_kpis", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, kpi_cols) { mut v =>
+        draw_kpi_card(mut v, "ck1", KpiSpec {
+            label: "DETECTED CAMERA"
+            value: if cam.device_count > 0u64 { "${cam.device_count} Found" } else { "None" }
+            detail: cam.device_name.clone()
+            accent: if cam.device_count > 0u64 { p_green() } else { p_amber() }
+        })
+        draw_kpi_card(mut v, "ck2", KpiSpec {
+            label: "CAPTURE RESOLUTION"
+            value: if cam.width > 0u64 { "${cam.width} x ${cam.height}" } else { "-" }
+            detail: if cam.running { "RGB32 Live Stream" } else { "Stopped" }
+            accent: p_sky()
+        })
+        draw_kpi_card(mut v, "ck3", KpiSpec {
+            label: "LIVE FRAME RATE"
+            value: if cam.running { "${fmt_f64_1(cam.fps)} FPS" } else { "0.0 FPS" }
+            detail: "${cam.frames} frames captured"
+            accent: p_cyan()
+        })
+        let luma_grade = if !cam.running || cam.frames == 0u64 {
+            "Idle"
+        } else if cam.avg_luma < 12.0 {
+            "Very Dark / Shutter Closed?"
+        } else if cam.avg_luma > 240.0 {
+            "Overexposed / Saturated"
+        } else {
+            "Good Exposure"
+        }
+        draw_kpi_card(mut v, "ck4", KpiSpec {
+            label: "BRIGHTNESS / SHUTTER"
+            value: if cam.frames > 0u64 { "${fmt_f64_0(cam.avg_luma)} / 255" } else { "-" }
+            detail: luma_grade
+            accent: if cam.frames > 0u64 && cam.avg_luma < 12.0 { p_amber() } else { p_purple() }
+        })
+    }
+
+    v.col("cam_info", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: card_st }) { mut v =>
+        sharp_callout(
+            mut v,
+            "cam_help",
+            .Info,
+            "Live Preview Window & Privacy Shutter Check",
+            "Clicking 'Start Camera Preview' opens a live native 30fps preview window directly from Windows Media Foundation and streams real-time FPS and brightness diagnostics above. Press ESC or close the preview window (or click Stop Camera) to release the webcam immediately.",
+        )
+    }
+}
+
+priv fn draw_keyboard_panel(s: AppState, mut v: ui.View<Msg>) {
+    let d = s.diag
+    let card_st = sharp_card_style(mut v)
+    let (tested_cnt, total_cnt) = count_keyboard_tested(d.kb_tested.view_of())
+
+    v.col("kb_ctrl", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: card_st }) { mut v =>
+        v.row("kb_top", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+            v.col("kb_h", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                let h_st = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
+                let sub_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(p_muted()), opacity: 1.0 })
+                v.text("h", "Interactive Keyboard & NKRO Rollover Test", h_st)
+                v.text("sub", "Press keys on your keyboard — Cobalt Blue = currently held, Green = verified working. Hold multiple keys at once to test N-Key Rollover.", sub_st)
+            }
+            sharp_button(mut v, "kb_rst", "Reset Keyboard Test", SharpBtnSpec { kind: .Secondary, state: .Enabled, size: .Md }, Msg.KbReset)
+        }
+        let frac = if total_cnt > 0u64 { (tested_cnt.to_f64() / total_cnt.to_f64()).to_f32() } else { 0.0 }
+        sharp_progress_bar(mut v, "kb_bar", frac, p_green())
+    }
+
+    let kpi_cols: [ui.GridTrack; 4] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }]
+    v.grid("kb_kpis", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, kpi_cols) { mut v =>
+        draw_kpi_card(mut v, "kk1", KpiSpec {
+            label: "KEYS VERIFIED"
+            value: "$tested_cnt / $total_cnt"
+            detail: "${fmt_f64_0(if total_cnt > 0u64 { tested_cnt.to_f64() * 100.0 / total_cnt.to_f64() } else { 0.0 })}% coverage"
+            accent: p_green()
+        })
+        draw_kpi_card(mut v, "kk2", KpiSpec {
+            label: "LAST KEY PRESSED"
+            value: d.kb_last_key.clone()
+            detail: if d.kb_last_vk > 0u64 { "Win32 VK: ${d.kb_last_vk}" } else { "Waiting for input..." }
+            accent: p_sky()
+        })
+        draw_kpi_card(mut v, "kk3", KpiSpec {
+            label: "NKRO / ROLLOVER"
+            value: "${d.kb_max_rollover}-Key Max"
+            detail: "Currently held: ${d.kb_held_count}"
+            accent: p_purple()
+        })
+        draw_kpi_card(mut v, "kk4", KpiSpec {
+            label: "TOTAL KEYSTROKES"
+            value: "${d.kb_total_presses}"
+            detail: "Zero-ghosting check"
+            accent: p_cyan()
+        })
+    }
+
+    v.col("kb_board", ui.Box { w: .Fill, h: .Hug, gap: 5.0, style: card_st }) { mut v =>
+        let rows = keyboard_rows()
+        let st_idle = v.style(ui.Style {
+            bg: .Some(p_surface2())
+            border: .Some(p_border())
+            border_w: 1.0
+            radius: 0.0
+            pad: ui.Insets.xy(4.0, 10.0)
+            opacity: 1.0
+        })
+        let st_tested = v.style(ui.Style {
+            bg: .Some(p_green_bg())
+            border: .Some(p_green())
+            border_w: 1.0
+            radius: 0.0
+            pad: ui.Insets.xy(4.0, 10.0)
+            opacity: 1.0
+        })
+        let st_held = v.style(ui.Style {
+            bg: .Some(p_accent())
+            border: .Some(p_accent_border())
+            border_w: 2.0
+            radius: 0.0
+            pad: ui.Insets.xy(4.0, 10.0)
+            opacity: 1.0
+        })
+        let txt_idle = v.style(ui.Style { font: ui.Font.aligned(11.5, ui.FACE_MEDIUM, .Center), color: .Some(p_muted()), opacity: 1.0 })
+        let txt_tested = v.style(ui.Style { font: ui.Font.aligned(11.5, ui.FACE_SEMIBOLD, .Center), color: .Some(p_green_fg()), opacity: 1.0 })
+        let txt_held = v.style(ui.Style { font: ui.Font.aligned(11.5, ui.FACE_SEMIBOLD, .Center), color: .Some(p_white()), opacity: 1.0 })
+
+        for r in 0..rows.len() {
+            let row_keys = rows[r]
+            let tracks: Vec<ui.GridTrack> = []
+            for c in 0..row_keys.len() {
+                tracks.push(.Fr { n: row_keys[c].weight })
+            }
+            v.col_ix(r, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                v.grid("kr", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }, tracks.view_of()) { mut v =>
+                    for c in 0..row_keys.len() {
+                        let k = row_keys[c]
+                        let is_held = k.vk < d.kb_held.len() && d.kb_held[k.vk] != 0u8
+                        let is_tested = k.vk < d.kb_tested.len() && d.kb_tested[k.vk] != 0u8
+                        let kst = if is_held { st_held } else if is_tested { st_tested } else { st_idle }
+                        let tst = if is_held { txt_held } else if is_tested { txt_tested } else { txt_idle }
+                        v.col_ix(c, ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, align: .Center, justify: .Center, style: kst }) { mut v =>
+                            v.text("lbl", k.label, tst)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_touchpad_panel(s: AppState, mut v: ui.View<Msg>) {
+    let d = s.diag
+    let card_st = sharp_card_style(mut v)
+
+    v.col("tp_ctrl", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: card_st }) { mut v =>
+        v.row("tp_top", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+            v.col("tp_h", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                let h_st = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
+                let sub_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(p_muted()), opacity: 1.0 })
+                v.text("h", "Touchpad & Precision Pointer Test (Pad-Scoped)", h_st)
+                v.text("sub", "Move, click, drag, and 2-finger scroll strictly inside the boxed surface below — events outside the pad are ignored.", sub_st)
+            }
+            v.row("tp_act", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                sharp_badge(mut v, "tp_in", if d.tp_inside { "INSIDE PAD" } else { "OUTSIDE PAD" }, if d.tp_inside { .Ok } else { .Neutral })
+                sharp_button(mut v, "tp_rst", "Clear Trail & Reset", SharpBtnSpec { kind: .Secondary, state: .Enabled, size: .Md }, Msg.TpReset)
+            }
+        }
+
+        v.row("tp_chips", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            sharp_badge(mut v, "tc_mv", "TRACK (${d.tp_move_events})", if d.tp_move_events > 0u64 { .Ok } else { .Neutral })
+            sharp_badge(mut v, "tc_l", "LEFT (${d.tp_left_clicks})", if d.tp_left_down { .Accent } else if d.tp_left_clicks > 0u64 { .Ok } else { .Neutral })
+            sharp_badge(mut v, "tc_r", "RIGHT (${d.tp_right_clicks})", if d.tp_right_down { .Accent } else if d.tp_right_clicks > 0u64 { .Ok } else { .Neutral })
+            sharp_badge(mut v, "tc_m", "MID (${d.tp_middle_clicks})", if d.tp_middle_down { .Accent } else if d.tp_middle_clicks > 0u64 { .Ok } else { .Neutral })
+            sharp_badge(mut v, "tc_su", "SCR-UP (${d.tp_scroll_up})", if d.tp_scroll_up > 0u64 { .Ok } else { .Neutral })
+            sharp_badge(mut v, "tc_sd", "SCR-DN (${d.tp_scroll_down})", if d.tp_scroll_down > 0u64 { .Ok } else { .Neutral })
+            sharp_badge(mut v, "tc_sh", "H-SCR (${d.tp_scroll_left + d.tp_scroll_right})", if (d.tp_scroll_left + d.tp_scroll_right) > 0u64 { .Ok } else { .Neutral })
+        }
+    }
+
+    let kpi_cols: [ui.GridTrack; 4] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }]
+    v.grid("tp_kpis", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, kpi_cols) { mut v =>
+        draw_kpi_card(mut v, "tk1", KpiSpec {
+            label: "PAD POSITION"
+            value: if d.tp_inside { "${fmt_f64_0(d.tp_x.to_f64())}, ${fmt_f64_0(d.tp_y.to_f64())}" } else { "Outside" }
+            detail: "Pad-local coordinates (pt)"
+            accent: p_sky()
+        })
+        draw_kpi_card(mut v, "tk2", KpiSpec {
+            label: "DISTANCE TRAVELED"
+            value: "${fmt_u64_commas(d.tp_total_dist_px.to_u64())} pt"
+            detail: "${d.tp_move_events} motion samples"
+            accent: p_cyan()
+        })
+        draw_kpi_card(mut v, "tk3", KpiSpec {
+            label: "BUTTON CLICKS"
+            value: "L:${d.tp_left_clicks}  R:${d.tp_right_clicks}  M:${d.tp_middle_clicks}"
+            detail: if d.tp_left_down || d.tp_right_down || d.tp_middle_down { "Button held inside pad" } else { "Released" }
+            accent: p_green()
+        })
+        draw_kpi_card(mut v, "tk4", KpiSpec {
+            label: "2-FINGER SCROLL"
+            value: "U:${d.tp_scroll_up}  D:${d.tp_scroll_down}"
+            detail: "Horizontal L:${d.tp_scroll_left}  R:${d.tp_scroll_right}"
+            accent: p_purple()
+        })
+    }
+
+    v.col("tp_pad_card", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: card_st }) { mut v =>
+        let h_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
+        v.text("h", "Interactive Touchpad Test Surface — Sky = Glide, Green = Click & Drag", h_st)
+        let border_col = if d.tp_inside { p_accent_border() } else { p_border_strong() }
+        let cv_st = v.style(ui.Style { bg: .Some(p_bg()), border: .Some(border_col), border_w: if d.tp_inside { 2.0 } else { 1.0 }, radius: 0.0, opacity: 1.0 })
+        let pressed = d.tp_left_down || d.tp_right_down || d.tp_middle_down
+        let cstate: PadCursorState = if !d.tp_inside { .Outside } else if pressed { .Pressed } else { .Hover }
+        v.canvas_static_styled("tp_cv", ui.Size { w: 940.0, h: 300.0 }, cv_st) { mut c =>
+            paint_touchpad_canvas(mut c, d.tp_trail.view_of(), PadViewSpec {
+                cur_nx: d.tp_nx
+                cur_ny: d.tp_ny
+                scroll_x: d.tp_scroll_x
+                scroll_y: d.tp_scroll_y
+                cursor_state: cstate
+            })
+        }
+        v.on_input_masked(ui.InputMask.pointer().with(.Wheel), |move ev| {
+            match ev.kind {
+                .Move => ui.Reply.Send(Msg.TpMove { x: ev.x, y: ev.y, w: ev.rect.w, h: ev.rect.h })
+                .Down { button, .. } => {
+                    let b: u8 = match button {
+                        .Left => 0u8
+                        .Right => 1u8
+                        .Middle => 2u8
+                    }
+                    ui.Reply.Send(Msg.TpDown { btn: b, x: ev.x, y: ev.y, w: ev.rect.w, h: ev.rect.h })
+                }
+                .Up { button } => {
+                    let b: u8 = match button {
+                        .Left => 0u8
+                        .Right => 1u8
+                        .Middle => 2u8
+                    }
+                    ui.Reply.Send(Msg.TpUp { btn: b })
+                }
+                .Wheel { dx, dy, .. } => ui.Reply.Send(Msg.TpWheel { dx, dy })
+                .Leave | .Cancel => ui.Reply.Send(Msg.TpLeave)
+                _ => ui.Reply.Pass
+            }
+        })
+    }
+}
+
+priv fn draw_mic_panel(s: AppState, mut v: ui.View<Msg>) {
+    let mic = s.diag.mic_poll
+    let card_st = sharp_card_style(mut v)
+
+    v.col("mic_ctrl", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: card_st }) { mut v =>
+        v.row("mic_top", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+            v.col("mic_h", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                let h_st = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
+                let sub_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(p_muted()), opacity: 1.0 })
+                v.text("h", "Microphone Live Input & Loopback Recording Test", h_st)
+                v.text("sub", mic.status, sub_st)
+            }
+            v.row("mic_btns", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                sharp_button(mut v, "mic_go", "Start Mic Test", SharpBtnSpec { kind: .Primary, state: if mic.running || mic.device_count == 0u64 { .Disabled } else { .Enabled }, size: .Md }, Msg.MicStart)
+                sharp_button(mut v, "mic_stop", "Stop", SharpBtnSpec { kind: .Danger, state: if mic.running { .Enabled } else { .Disabled }, size: .Md }, Msg.MicStop)
+                sharp_button(mut v, "mic_rec", if mic.recording { "Recording..." } else { "Record 4s Clip" }, SharpBtnSpec { kind: .Secondary, state: if mic.recording { .Selected } else if mic.device_count == 0u64 { .Disabled } else { .Enabled }, size: .Md }, Msg.MicRecord)
+                sharp_button(mut v, "mic_play", if mic.playing { "Playing..." } else { "Play Recording" }, SharpBtnSpec { kind: .Secondary, state: if mic.playing { .Selected } else if mic.rec_sec < 0.2 { .Disabled } else { .Enabled }, size: .Md }, Msg.MicPlayback)
+            }
+        }
+    }
+
+    let kpi_cols: [ui.GridTrack; 4] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }]
+    v.grid("mic_kpis", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, kpi_cols) { mut v =>
+        draw_kpi_card(mut v, "mk1", KpiSpec {
+            label: "MICROPHONE DEVICE"
+            value: if mic.device_count > 0u64 { "${mic.device_count} Found" } else { "None" }
+            detail: mic.device_name.clone()
+            accent: if mic.device_count > 0u64 { p_green() } else { p_amber() }
+        })
+        draw_kpi_card(mut v, "mk2", KpiSpec {
+            label: "LIVE RMS LEVEL"
+            value: "${fmt_f64_1(mic.rms_pct)}%"
+            detail: "44.1 kHz 16-bit PCM"
+            accent: p_sky()
+        })
+        draw_kpi_card(mut v, "mk3", KpiSpec {
+            label: "PEAK / MAX PEAK"
+            value: "${fmt_f64_1(mic.peak_pct)}%"
+            detail: "Session Max: ${fmt_f64_1(mic.max_peak_pct)}%"
+            accent: if mic.clipping { p_red() } else { p_cyan() }
+        })
+        draw_kpi_card(mut v, "mk4", KpiSpec {
+            label: "SIGNAL (DBFS)"
+            value: "${fmt_f64_1(mic.db_fs)} dB"
+            detail: if mic.clipping { "CLIPPING DETECTED" } else if mic.rec_sec > 0.1 { "Recorded ${fmt_f64_1(mic.rec_sec)}s clip" } else { "Clean headroom" }
+            accent: if mic.clipping { p_red() } else { p_purple() }
+        })
+    }
+
+    v.col("mic_meter_card", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: card_st }) { mut v =>
+        v.row("mm_h", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+            let h_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
+            let m_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(p_muted()), opacity: 1.0 })
+            v.text("h", "Live Input Volume Meter (Peak)", h_st)
+            v.text("m", "${fmt_f64_1(mic.peak_pct)}% (${fmt_f64_1(mic.db_fs)} dBFS)", m_st)
+        }
+        sharp_meter(mut v, "mic_vu", (mic.peak_pct / 100.0).to_f32(), 0.7, 0.92)
+    }
+
+    v.col("mic_wave_card", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: card_st }) { mut v =>
+        let h_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
+        v.text("h", "Live Microphone Oscilloscope Waveform", h_st)
+        let cv_st = v.style(ui.Style { bg: .Some(p_bg()), border: .Some(p_border()), border_w: 1.0, radius: 0.0, opacity: 1.0 })
+        v.canvas_static_styled("mic_cv", ui.Size { w: 940.0, h: 190.0 }, cv_st) { mut c =>
+            paint_mic_waveform(mut c, mic.wave.view_of(), mic.clipping)
+        }
+    }
+}
+
+priv fn draw_speakers_panel(s: AppState, mut v: ui.View<Msg>) {
+    let d = s.diag
+    let spk = d.spk_poll
+    let card_st = sharp_card_style(mut v)
+
+    v.col("spk_ctrl", ui.Box { w: .Fill, h: .Hug, gap: 12.0, style: card_st }) { mut v =>
+        v.row("spk_top", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+            v.col("spk_h", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                let h_st = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
+                let sub_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(p_muted()), opacity: 1.0 })
+                v.text("h", "Speakers Stereo Separation & Mono Test", h_st)
+                v.text("sub", "Output: ${d.spk_device_name}  |  ${spk.active_label}", sub_st)
+            }
+            sharp_button(mut v, "spk_stop", "Stop Audio", SharpBtnSpec { kind: .Danger, state: if spk.playing { .Enabled } else { .Disabled }, size: .Md }, Msg.SpkStop)
+        }
+
+        let btn_cols: [ui.GridTrack; 4] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }]
+        v.grid("spk_modes", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }, btn_cols) { mut v =>
+            let l_on = spk.playing && spk.left_lvl > 1.0 && spk.right_lvl <= 1.0
+            let r_on = spk.playing && spk.right_lvl > 1.0 && spk.left_lvl <= 1.0
+            let m_on = spk.playing && spk.left_lvl > 1.0 && spk.right_lvl > 1.0
+            sharp_button(mut v, "sp_l", "Left Channel", SharpBtnSpec { kind: .Secondary, state: if l_on { .Selected } else { .Enabled }, size: .Lg, fill: true }, Msg.SpkPlay { mode: 1 })
+            sharp_button(mut v, "sp_r", "Right Channel", SharpBtnSpec { kind: .Secondary, state: if r_on { .Selected } else { .Enabled }, size: .Lg, fill: true }, Msg.SpkPlay { mode: 2 })
+            sharp_button(mut v, "sp_m", "Mono (Both)", SharpBtnSpec { kind: .Secondary, state: if m_on { .Selected } else { .Enabled }, size: .Lg, fill: true }, Msg.SpkPlay { mode: 3 })
+            sharp_button(mut v, "sp_a", "Auto L -> R -> Mono", SharpBtnSpec { kind: .Primary, state: .Enabled, size: .Lg, fill: true }, Msg.SpkPlay { mode: 4 })
+        }
+
+        v.row("spk_opts", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 12.0 }) { mut v =>
+            v.row("sf_row", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                let lbl_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD), color: .Some(p_muted()), opacity: 1.0 })
+                v.text("l", "TONE:", lbl_st)
+                let f_idx: u64 = match d.spk_freq_hz {
+                    250 => 0u64
+                    440 => 1u64
+                    1000 => 2u64
+                    _ => 3u64
+                }
+                let f_labels: [str; 4] = ["250 Hz Bass", "440 Hz Mid", "1000 Hz High", "Sweep 220-1760 Hz"]
+                sharp_tabs(mut v, "spk_freq", f_labels, f_idx) { idx =>
+                    let hz: i32 = match idx {
+                        0u64 => 250
+                        1u64 => 440
+                        2u64 => 1000
+                        _ => 0
+                    }
+                    Msg.SpkSetFreq { hz }
+                }
+            }
+            v.row("sv_row", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                let lbl_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD), color: .Some(p_muted()), opacity: 1.0 })
+                v.text("l", "WINDOWS VOLUME:", lbl_st)
+                let vtone: SharpTone = if spk.native_muted { .Danger } else { .Info }
+                let vtxt = if spk.native_muted { "MUTED (${spk.native_vol_pct}%)" } else { "${spk.native_vol_pct}%" }
+                sharp_badge(mut v, "nv_b", vtxt, vtone)
+                sharp_button(mut v, "nv_dn", "-10%", SharpBtnSpec { kind: .Secondary, state: if spk.native_vol_ok { .Enabled } else { .Disabled }, size: .Sm }, Msg.SpkNativeVolStep { delta: -10 })
+                sharp_button(mut v, "nv_up", "+10%", SharpBtnSpec { kind: .Secondary, state: if spk.native_vol_ok { .Enabled } else { .Disabled }, size: .Sm }, Msg.SpkNativeVolStep { delta: 10 })
+                sharp_button(mut v, "nv_mt", if spk.native_muted { "Unmute" } else { "Mute" }, SharpBtnSpec { kind: .Secondary, state: if !spk.native_vol_ok { .Disabled } else if spk.native_muted { .Selected } else { .Enabled }, size: .Sm }, Msg.SpkNativeToggleMute)
+            }
+        }
+
+        v.col("spk_nvol_bar", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            let hint_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(p_muted()), opacity: 1.0 })
+            v.text("vh", "Output uses native Windows Master Volume (adjust with keyboard volume keys, Windows mixer, or buttons above).", hint_st)
+            let vfrac: f32 = if spk.native_muted { 0.0 } else { (spk.native_vol_pct.to_f32()) / 100.0 }
+            sharp_progress_bar(mut v, "nv_pbar", vfrac, if spk.native_muted { p_red() } else { p_accent() })
+        }
+    }
+
+    let lr_cols: [ui.GridTrack; 2] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }]
+    v.grid("spk_lr", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, lr_cols) { mut v =>
+        let l_active = spk.left_lvl > 1.0
+        let r_active = spk.right_lvl > 1.0
+        let l_st = v.style(ui.Style {
+            bg: .Some(if l_active { p_accent_bg() } else { p_surface() })
+            border: .Some(if l_active { p_accent_border() } else { p_border() })
+            border_w: if l_active { 2.0 } else { 1.0 }
+            radius: 0.0
+            pad: ui.Insets.xy(16.0, 16.0)
+            opacity: 1.0
+        })
+        let r_st = v.style(ui.Style {
+            bg: .Some(if r_active { p_green_bg() } else { p_surface() })
+            border: .Some(if r_active { p_green() } else { p_border() })
+            border_w: if r_active { 2.0 } else { 1.0 }
+            radius: 0.0
+            pad: ui.Insets.xy(16.0, 16.0)
+            opacity: 1.0
+        })
+
+        v.col("spk_left_card", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: l_st }) { mut v =>
+            v.row("lh", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                let t_st = v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
+                v.text("t", "LEFT SPEAKER (L)", t_st)
+                sharp_badge(mut v, "lb", if l_active { "ACTIVE" } else { "SILENT" }, if l_active { .Accent } else { .Neutral })
+            }
+            sharp_progress_bar(mut v, "lbar", (spk.left_lvl / 100.0).to_f32(), p_accent())
+            let d_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(p_muted()), opacity: 1.0 })
+            v.text("d", "Verify sound comes ONLY from the left speaker/earcup during Left test.", d_st)
+        }
+
+        v.col("spk_right_card", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: r_st }) { mut v =>
+            v.row("rh", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                let t_st = v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
+                v.text("t", "RIGHT SPEAKER (R)", t_st)
+                sharp_badge(mut v, "rb", if r_active { "ACTIVE" } else { "SILENT" }, if r_active { .Ok } else { .Neutral })
+            }
+            sharp_progress_bar(mut v, "rbar", (spk.right_lvl / 100.0).to_f32(), p_green())
+            let d_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(p_muted()), opacity: 1.0 })
+            v.text("d", "Verify sound comes ONLY from the right speaker/earcup during Right test (uses C5 pitch in Mid mode).", d_st)
+        }
+    }
+}
+
+pub fn draw_diagnostics_tab(s: AppState, mut v: ui.View<Msg>) {
+    let sub_labels: [str; 7] = ["Dead Pixel", "Refresh Rate", "Camera", "Keyboard", "Touchpad", "Microphone", "Speakers"]
+    sharp_tabs(mut v, "diag_sub_tabs", sub_labels, s.diag.sub_tab) { idx =>
+        Msg.SelectDiagSubTab { idx }
+    }
+
+    match s.diag.sub_tab {
+        0u64 => draw_dead_pixel_panel(s, mut v)
+        1u64 => draw_refresh_rate_panel(s, mut v)
+        2u64 => draw_camera_panel(s, mut v)
+        3u64 => draw_keyboard_panel(s, mut v)
+        4u64 => draw_touchpad_panel(s, mut v)
+        5u64 => draw_mic_panel(s, mut v)
+        _ => draw_speakers_panel(s, mut v)
+    }
+}

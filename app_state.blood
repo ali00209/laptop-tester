@@ -1,0 +1,683 @@
+namespace stress_suite
+
+@derive(Copy, Eq)
+pub enum Msg {
+    Tick
+    SelectTab { idx: u64 }
+    SelectSensorFilter { idx: u64 }
+    StartSuite { preset: SuitePreset }
+    StopSuite
+    SetBatteryMode { mode: BatteryTestMode }
+    SetBatteryInterval { sec: u64 }
+    StartBatteryTest
+    StopBatteryTest
+    ClearBatteryTest
+    SelectDiagSubTab { idx: u64 }
+    DpSelectPattern { idx: u64 }
+    DpNextPattern
+    DpPrevPattern
+    DpToggleOverlay
+    DpToggleHud
+    DpToggleAutoCycle
+    DpSetVerdict { pass: bool }
+    ToggleFullscreen
+    WindowChanged { w: f32, h: f32 }
+    WinMinimize
+    WinMaxRestore
+    RfStartProbe
+    RfStopProbe
+    RfSetSpeed { mult: u64 }
+    CamStart
+    CamStop
+    CamToggleMirror
+    CamReprobe
+    KbReset
+    TpReset
+    TpMove { x: f32, y: f32, w: f32, h: f32 }
+    TpDown { btn: u8, x: f32, y: f32, w: f32, h: f32 }
+    TpUp { btn: u8 }
+    TpWheel { dx: f32, dy: f32 }
+    TpLeave
+    MicStart
+    MicStop
+    MicRecord
+    MicPlayback
+    MicReprobe
+    SpkPlay { mode: i32 }
+    SpkStop
+    SpkSetFreq { hz: i32 }
+    SpkNativeVolStep { delta: i32 }
+    SpkNativeToggleMute
+    RetryHwinfo
+    DismissHwinfoWarn
+    ExportReport
+    OpenLastReport
+    ClearHistory
+    Quit
+}
+
+pub struct AppState {
+    pub specs: SystemSpecs = SystemSpecs {}
+    pub battery: BatteryInfo = BatteryInfo {}
+    pub active_tab: u64 = 0u64
+    pub sensor_filter: u64 = 0u64
+
+    // Run orchestration
+    pub running: bool = false
+    pub plan: Vec<PhasePlan> = []
+    pub phase_idx: u64 = 0u64
+    pub phase_elapsed_sec: f64 = 0.0
+    pub suite_elapsed_sec: f64 = 0.0
+    pub total_plan_sec: f64 = 0.0
+    pub phase_start_t: f64 = 0.0
+    pub active_job: bool = false
+    pub phase_records: Vec<PhaseRecord> = []
+    pub run_completed: bool = false
+
+    // Latest live telemetry + history
+    pub latest: TelemetrySample = TelemetrySample {}
+    pub samples: Vec<TelemetrySample> = []
+    pub tick_counter: u64 = 0u64
+    pub sample_acc_sec: f64 = 0.0
+
+    // Hardware Diagnostics (Dead Pixel, Refresh Rate, Camera, Keyboard, Touchpad)
+    pub diag: DiagState = DiagState {}
+
+    // Chart ring buffers (up to 300 samples kept for live rendering)
+    pub cpu_temps: Vec<f64> = []
+    pub gpu_temps: Vec<f64> = []
+    pub ssd_temps: Vec<f64> = []
+    pub cpu_uses: Vec<f64> = []
+    pub gpu_uses: Vec<f64> = []
+    pub ram_uses: Vec<f64> = []
+    pub pwr_ws: Vec<f64> = []
+    pub fan_rpms: Vec<f64> = []
+
+    // Aggregate stats over current session / run
+    pub stat_cpu_temp: StatSummary = StatSummary {}
+    pub stat_gpu_temp: StatSummary = StatSummary {}
+    pub stat_ssd_temp: StatSummary = StatSummary {}
+    pub stat_fan_rpm: StatSummary = StatSummary {}
+    pub stat_cpu_pwr: StatSummary = StatSummary {}
+    pub stat_cpu_use: StatSummary = StatSummary {}
+    pub throttled_samples: u64 = 0u64
+
+    // Most recent benchmark results (for quick dashboard display)
+    pub last_cpu_mflops: f64 = 0.0
+    pub has_cpu_res: bool = false
+    pub last_mem: MemResult = MemResult {}
+    pub has_mem_res: bool = false
+    pub last_disk: DiskResult = DiskResult {}
+    pub has_disk_res: bool = false
+    pub last_gpu: GpuResult = GpuResult {}
+    pub has_gpu_res: bool = false
+    pub last_combined: CombinedResult = CombinedResult {}
+    pub has_combined_res: bool = false
+
+    // Battery live + Charge/Discharge Test session
+    pub battery_live: BatteryLive = BatteryLive {}
+    pub bat_test: BatteryTestSession = BatteryTestSession {}
+
+    // HWiNFO64 startup auto-launch status & warning
+    pub hwinfo_launch: HwinfoLaunchInfo = HwinfoLaunchInfo {}
+    pub hwinfo_warn_dismissed: bool = false
+
+    // Custom frameless window bar & state
+    pub win_w: f32 = 1260.0
+    pub win_h: f32 = 840.0
+    pub win_maximized: bool = false
+    pub win_fullscreen: bool = false
+    pub titlebar_configured: bool = false
+    pub pending_win_min: bool = false
+    pub pending_win_max: bool = false
+
+    // Report export state
+    pub status_line: str = "Ready — choose a stress test preset or run the full suite."
+    pub last_report_path: str = ""
+    pub output_dir: str = "C:\\Coding"
+}
+
+pub fn init_app_state() -> AppState needs { HwNative } {
+    // Auto-open HWiNFO64 Sensors BEFORE the GUI window initializes
+    let hwinfo_launch = ensure_hwinfo_started(true)
+    let specs = query_system_specs()
+    let battery = query_battery_info()
+    let battery_live = poll_battery_live(battery.full_charge_mwh)
+    let sample = poll_telemetry_sample(0.0, "Idle")
+    let diag = init_diag_state()
+    let st = AppState {
+        specs
+        battery
+        battery_live
+        latest: sample
+        diag
+        hwinfo_launch
+    }
+    push_live_sample(mut st, false)
+    st
+}
+
+priv fn push_capped(mut v: Vec<f64>, val: f64, cap: u64) {
+    if v.len() >= cap {
+        // Shift left by dropping oldest quarter for O(1) amortized keep
+        let keep = Vec.with_capacity<f64>(cap)
+        let start = cap / 4u64
+        for i in start..v.len() {
+            keep.push(v[i])
+        }
+        v = keep
+    }
+    v.push(val)
+}
+
+pub fn push_live_sample(mut st: AppState, record_for_report: bool) {
+    let s = st.latest
+    if s.has_cpu_temp {
+        st.stat_cpu_temp = stats_add(st.stat_cpu_temp, s.cpu_temp)
+        push_capped(mut st.cpu_temps, s.cpu_temp, 240u64)
+    } else {
+        push_capped(mut st.cpu_temps, 0.0, 240u64)
+    }
+    if s.has_gpu_temp {
+        st.stat_gpu_temp = stats_add(st.stat_gpu_temp, s.gpu_temp)
+        push_capped(mut st.gpu_temps, s.gpu_temp, 240u64)
+    } else {
+        push_capped(mut st.gpu_temps, 0.0, 240u64)
+    }
+    if s.has_ssd_temp {
+        st.stat_ssd_temp = stats_add(st.stat_ssd_temp, s.ssd_temp)
+        push_capped(mut st.ssd_temps, s.ssd_temp, 240u64)
+    } else {
+        push_capped(mut st.ssd_temps, 0.0, 240u64)
+    }
+    if s.has_fan {
+        st.stat_fan_rpm = stats_add(st.stat_fan_rpm, s.fan_rpm)
+        push_capped(mut st.fan_rpms, s.fan_rpm, 240u64)
+    } else {
+        push_capped(mut st.fan_rpms, 0.0, 240u64)
+    }
+    if s.cpu_power_w > 0.0 {
+        st.stat_cpu_pwr = stats_add(st.stat_cpu_pwr, s.cpu_power_w)
+    }
+    st.stat_cpu_use = stats_add(st.stat_cpu_use, s.cpu_usage)
+    if s.throttled {
+        st.throttled_samples += 1u64
+    }
+
+    push_capped(mut st.cpu_uses, s.cpu_usage, 240u64)
+    push_capped(mut st.gpu_uses, s.gpu_usage, 240u64)
+    push_capped(mut st.ram_uses, s.ram_load, 240u64)
+    push_capped(mut st.pwr_ws, s.cpu_power_w, 240u64)
+
+    if record_for_report {
+        let cloned_sensors: Vec<SensorReading> = []
+        for i in 0..s.sensors.len() {
+            let sr = s.sensors[i]
+            cloned_sensors.push(SensorReading {
+                sensor_type: sr.sensor_type
+                sensor_name: sr.sensor_name.clone()
+                label: sr.label.clone()
+                unit: sr.unit.clone()
+                value: sr.value
+                value_min: sr.value_min
+                value_max: sr.value_max
+            })
+        }
+        st.samples.push(TelemetrySample {
+            t_sec: s.t_sec
+            ts: s.ts.clone()
+            phase: s.phase.clone()
+            hwinfo_ok: s.hwinfo_ok
+            cpu_temp: s.cpu_temp
+            has_cpu_temp: s.has_cpu_temp
+            cpu_temp_is_acpi: s.cpu_temp_is_acpi
+            gpu_temp: s.gpu_temp
+            has_gpu_temp: s.has_gpu_temp
+            ssd_temp: s.ssd_temp
+            has_ssd_temp: s.has_ssd_temp
+            pch_temp: s.pch_temp
+            vrm_temp: s.vrm_temp
+            fan_rpm: s.fan_rpm
+            has_fan: s.has_fan
+            fan_unit: s.fan_unit.clone()
+            cpu_clock_mhz: s.cpu_clock_mhz
+            cpu_power_w: s.cpu_power_w
+            gpu_power_w: s.gpu_power_w
+            cpu_usage: s.cpu_usage
+            gpu_usage: s.gpu_usage
+            ram_load: s.ram_load
+            disk_activity: s.disk_activity
+            disk_read_mbs: s.disk_read_mbs
+            disk_write_mbs: s.disk_write_mbs
+            throttled: s.throttled
+            power_limited: s.power_limited
+            bat_pct: s.bat_pct
+            sensors: move cloned_sensors
+        })
+    }
+}
+
+pub fn reset_session_stats(mut st: AppState) {
+    st.samples.clear()
+    st.phase_records.clear()
+    st.cpu_temps.clear()
+    st.gpu_temps.clear()
+    st.ssd_temps.clear()
+    st.cpu_uses.clear()
+    st.gpu_uses.clear()
+    st.ram_uses.clear()
+    st.pwr_ws.clear()
+    st.fan_rpms.clear()
+    st.stat_cpu_temp = StatSummary {}
+    st.stat_gpu_temp = StatSummary {}
+    st.stat_ssd_temp = StatSummary {}
+    st.stat_fan_rpm = StatSummary {}
+    st.stat_cpu_pwr = StatSummary {}
+    st.stat_cpu_use = StatSummary {}
+    st.throttled_samples = 0u64
+    st.has_cpu_res = false
+    st.has_mem_res = false
+    st.has_disk_res = false
+    st.has_gpu_res = false
+    st.has_combined_res = false
+    st.run_completed = false
+}
+
+priv fn launch_current_phase(mut st: AppState) needs { HwNative } {
+    if st.phase_idx >= st.plan.len() { return }
+    let p = st.plan[st.phase_idx]
+    st.phase_elapsed_sec = 0.0
+    st.phase_start_t = st.suite_elapsed_sec
+    st.status_line = "Running: ${p.name} (${p.duration_sec}s)..."
+
+    if p.work is .Idle {
+        st.active_job = false
+    } else {
+        let alloc_mb = compute_alloc_mb(st.specs.avail_ram_mb, p.alloc_pct, p.alloc_cap_mb)
+        let scratch = "${st.output_dir}\\blood_disk_stress.tmp"
+        let rc = start_stress_job(p.work, p.duration_sec, alloc_mb, scratch)
+        st.active_job = rc == 0
+        if rc != 0 {
+            st.status_line = "Failed to start phase ${p.name} (code $rc)"
+        }
+    }
+}
+
+priv fn finish_current_phase(mut st: AppState, job: JobPoll) needs { HwNative } {
+    if st.phase_idx >= st.plan.len() { return }
+    let p = st.plan[st.phase_idx]
+    let rec = PhaseRecord {
+        name: p.name.clone()
+        work: p.work
+        start_sec: st.phase_start_t
+        end_sec: st.suite_elapsed_sec
+        completed: true
+    }
+    match p.work {
+        PhaseWork.Idle => {}
+        PhaseWork.Cpu => {
+            rec.cpu_mflops = job.cpu_mflops
+            st.last_cpu_mflops = job.cpu_mflops
+            st.has_cpu_res = true
+        }
+        PhaseWork.Memory => {
+            rec.mem = job.mem
+            st.last_mem = job.mem
+            st.has_mem_res = true
+        }
+        PhaseWork.Disk => {
+            rec.disk = job.disk
+            st.last_disk = job.disk
+            st.has_disk_res = true
+        }
+        PhaseWork.Gpu => {
+            rec.gpu = GpuResult {
+                used_d3d11: job.gpu.used_d3d11
+                status_msg: job.gpu.status_msg.clone()
+                total_dispatches: job.gpu.total_dispatches
+                dispatches_per_sec: job.gpu.dispatches_per_sec
+                estimated_gflops: job.gpu.estimated_gflops
+            }
+            st.last_gpu = GpuResult {
+                used_d3d11: job.gpu.used_d3d11
+                status_msg: job.gpu.status_msg.clone()
+                total_dispatches: job.gpu.total_dispatches
+                dispatches_per_sec: job.gpu.dispatches_per_sec
+                estimated_gflops: job.gpu.estimated_gflops
+            }
+            st.has_gpu_res = true
+        }
+        PhaseWork.Combined => {
+            rec.combined = CombinedResult {
+                cpu_mflops: job.cpu_mflops
+                mem: job.mem
+                disk: job.disk
+                gpu: GpuResult {
+                    used_d3d11: job.gpu.used_d3d11
+                    status_msg: job.gpu.status_msg.clone()
+                    total_dispatches: job.gpu.total_dispatches
+                    dispatches_per_sec: job.gpu.dispatches_per_sec
+                    estimated_gflops: job.gpu.estimated_gflops
+                }
+            }
+            st.last_combined = CombinedResult {
+                cpu_mflops: job.cpu_mflops
+                mem: job.mem
+                disk: job.disk
+                gpu: GpuResult {
+                    used_d3d11: job.gpu.used_d3d11
+                    status_msg: job.gpu.status_msg.clone()
+                    total_dispatches: job.gpu.total_dispatches
+                    dispatches_per_sec: job.gpu.dispatches_per_sec
+                    estimated_gflops: job.gpu.estimated_gflops
+                }
+            }
+            st.has_combined_res = true
+        }
+    }
+    st.phase_records.push(move rec)
+    st.active_job = false
+    st.phase_idx += 1u64
+
+    if st.phase_idx >= st.plan.len() {
+        st.running = false
+        st.run_completed = true
+        st.specs.test_end = get_local_time_str(0u32)
+        st.specs.total_duration_sec = st.suite_elapsed_sec
+        // Refresh end battery info
+        let end_bat = query_battery_info()
+        st.battery.end_charge_pct = end_bat.end_charge_pct
+        st.battery.charge_delta_pct = st.battery.end_charge_pct - st.battery.start_charge_pct
+        let full_wh = st.battery.full_charge_mwh.to_f64() / 1000.0
+        let load_w = if st.stat_cpu_pwr.avg > 5.0 { st.stat_cpu_pwr.avg + 8.0 } else { 45.0 }
+        st.battery.est_stress_load_w = load_w
+        if full_wh > 0.0 && load_w > 0.0 {
+            st.battery.est_stress_runtime_min = ((full_wh / load_w) * 60.0).to_u64()
+        }
+        st.status_line = "Suite complete in ${fmt_f64_1(st.suite_elapsed_sec)}s! Export HTML report or review Benchmarks."
+    } else {
+        launch_current_phase(mut st)
+    }
+}
+
+pub fn begin_suite(mut st: AppState, preset: SuitePreset) needs { HwNative } {
+    if st.running || st.bat_test.running { return }
+    reset_session_stats(mut st)
+    st.specs = query_system_specs()
+    st.battery = query_battery_info()
+    st.specs.test_start = get_local_time_str(0u32)
+    st.plan = build_plan(preset)
+    let total: u64 = 0u64
+    for i in 0..st.plan.len() {
+        total += st.plan[i].duration_sec
+    }
+    st.total_plan_sec = total.to_f64()
+    st.phase_idx = 0u64
+    st.suite_elapsed_sec = 0.0
+    st.phase_elapsed_sec = 0.0
+    st.running = true
+    launch_current_phase(mut st)
+}
+
+pub fn stop_suite(mut st: AppState) needs { HwNative } {
+    if !st.running { return }
+    cancel_stress_job()
+    st.running = false
+    st.active_job = false
+    st.specs.test_end = get_local_time_str(0u32)
+    st.specs.total_duration_sec = st.suite_elapsed_sec
+    st.status_line = "Stress test stopped by user at ${fmt_f64_1(st.suite_elapsed_sec)}s."
+}
+
+priv fn record_battery_point(mut st: AppState) {
+    let bl = st.battery_live
+    let signed_w = if bl.has_rate {
+        if bl.discharging && bl.rate_w > 0.0 { -bl.rate_w } else { bl.rate_w }
+    } else {
+        0.0
+    }
+    let pt = BatteryPoint {
+        t_sec: st.bat_test.elapsed_sec
+        ts: st.latest.ts.clone()
+        level_pct: bl.level_pct
+        capacity_mwh: bl.capacity_mwh
+        rate_w: signed_w
+        voltage_mv: bl.voltage_mv
+        state: bl.state.clone()
+        cpu_temp: st.latest.cpu_temp
+    }
+    st.bat_test.points.push(move pt)
+    push_capped(mut st.bat_test.chart_levels, bl.level_pct, 240u64)
+    push_capped(mut st.bat_test.chart_rates, signed_w, 240u64)
+}
+
+pub fn set_battery_mode(mut st: AppState, mode: BatteryTestMode) {
+    if st.bat_test.running { return }
+    st.bat_test.mode = mode
+    st.bat_test.status_msg = "Selected: ${battery_mode_label(mode)} (every ${st.bat_test.interval_sec}s)."
+}
+
+pub fn set_battery_interval(mut st: AppState, sec: u64) {
+    if st.bat_test.running { return }
+    st.bat_test.interval_sec = if sec < 5u64 { 5u64 } else { sec }
+    st.bat_test.status_msg = "Recording interval set to ${st.bat_test.interval_sec}s."
+}
+
+pub fn start_battery_test(mut st: AppState) needs { HwNative } {
+    if st.running || st.bat_test.running { return }
+    st.battery = query_battery_info()
+    st.battery_live = poll_battery_live(st.battery.full_charge_mwh)
+    if !st.battery_live.present {
+        st.bat_test.status_msg = "No battery detected on this system."
+        return
+    }
+    let started = get_local_time_str(0u32)
+    let lvl = st.battery_live.level_pct
+    let mwh = st.battery_live.capacity_mwh
+    let mode = st.bat_test.mode
+    let interval = st.bat_test.interval_sec
+    let floor = st.bat_test.safety_floor_pct
+
+    st.bat_test = BatteryTestSession {
+        running: true
+        completed: false
+        mode
+        interval_sec: interval
+        safety_floor_pct: floor
+        started_at: started
+        ended_at: ""
+        elapsed_sec: 0.0
+        next_record_sec: interval.to_f64()
+        start_pct: lvl
+        start_mwh: mwh
+        current_pct: lvl
+        current_mwh: mwh
+        min_pct: lvl
+        max_pct: lvl
+        status_msg: "Running ${battery_mode_label(mode)} (recording every ${interval}s)..."
+    }
+
+    if mode is .Charging && !st.battery_live.ac_online {
+        st.bat_test.status_msg = "Charging Test active — plug in AC charger to record charge curve."
+    } else if !(mode is .Charging) && st.battery_live.ac_online {
+        st.bat_test.status_msg = "Discharging Test active — unplug AC power to measure battery drain."
+    }
+
+    if mode is .DischargingLoad {
+        if lvl <= floor {
+            st.bat_test.running = false
+            st.bat_test.status_msg = "Battery (${fmt_f64_1(lvl)}%) is at/below ${fmt_f64_0(floor)}% safety floor; charge before load discharge test."
+            return
+        }
+        let rc = start_stress_job(.Cpu, 60u64, 1024u32, "${st.output_dir}\\blood_bat_tmp.tmp")
+        st.bat_test.load_active = rc == 0
+    }
+
+    record_battery_point(mut st)
+    st.status_line = "Battery Test started: ${battery_mode_label(mode)} at ${fmt_f64_1(lvl)}%."
+}
+
+pub fn stop_battery_test(mut st: AppState, reason: str) needs { HwNative } {
+    if !st.bat_test.running { return }
+    if st.bat_test.load_active {
+        cancel_stress_job()
+        st.bat_test.load_active = false
+    }
+    st.battery_live = poll_battery_live(st.battery.full_charge_mwh)
+    st.bat_test.current_pct = st.battery_live.level_pct
+    st.bat_test.current_mwh = st.battery_live.capacity_mwh
+    record_battery_point(mut st)
+    st.bat_test.running = false
+    st.bat_test.completed = true
+    st.bat_test.ended_at = get_local_time_str(0u32)
+    st.bat_test.status_msg = "$reason (${st.bat_test.points.len()} intervals recorded over ${fmt_elapsed_hms(st.bat_test.elapsed_sec)})."
+    st.status_line = st.bat_test.status_msg.clone()
+}
+
+pub fn clear_battery_test(mut st: AppState) {
+    if st.bat_test.running { return }
+    let mode = st.bat_test.mode
+    let interval = st.bat_test.interval_sec
+    st.bat_test = BatteryTestSession {
+        mode
+        interval_sec: interval
+    }
+}
+
+priv fn step_battery_test(mut st: AppState) needs { HwNative } {
+    if !st.bat_test.running { return }
+    let bl = st.battery_live
+    st.bat_test.current_pct = bl.level_pct
+    st.bat_test.current_mwh = bl.capacity_mwh
+    if bl.level_pct < st.bat_test.min_pct { st.bat_test.min_pct = bl.level_pct }
+    if bl.level_pct > st.bat_test.max_pct { st.bat_test.max_pct = bl.level_pct }
+
+    if bl.has_rate {
+        let sw = if bl.discharging && bl.rate_w > 0.0 { -bl.rate_w } else { bl.rate_w }
+        let total_w = st.bat_test.avg_rate_w * st.bat_test.rate_w_samples.to_f64() + sw
+        st.bat_test.rate_w_samples += 1u64
+        st.bat_test.avg_rate_w = total_w / st.bat_test.rate_w_samples.to_f64()
+    }
+
+    let (rate_hr, rem_s, full_s, to_full_s) = compute_battery_estimates(
+        st.bat_test.mode,
+        st.bat_test.elapsed_sec,
+        st.bat_test.start_pct,
+        bl.level_pct,
+        st.battery.full_charge_mwh,
+        bl.rate_w,
+        bl.has_rate,
+        bl.os_life_sec,
+    )
+    st.bat_test.rate_pct_per_hr = rate_hr
+    st.bat_test.est_remaining_sec = rem_s
+    st.bat_test.est_full_runtime_sec = full_s
+    st.bat_test.est_time_to_full_sec = to_full_s
+
+    // Record interval point when elapsed reaches next_record_sec
+    if st.bat_test.elapsed_sec >= st.bat_test.next_record_sec {
+        record_battery_point(mut st)
+        st.bat_test.next_record_sec += st.bat_test.interval_sec.to_f64()
+    }
+
+    // Keep CPU load running in 60s chunks during DischargingLoad mode, honoring safety floor
+    if st.bat_test.mode is .DischargingLoad {
+        if bl.level_pct <= st.bat_test.safety_floor_pct {
+            stop_battery_test(mut st, "Auto-stopped at ${fmt_f64_0(st.bat_test.safety_floor_pct)}% safety floor")
+            return
+        }
+        let poll = poll_stress_job()
+        if !poll.running {
+            let rc = start_stress_job(.Cpu, 60u64, 1024u32, "${st.output_dir}\\blood_bat_tmp.tmp")
+            st.bat_test.load_active = rc == 0
+        }
+    }
+
+    // Auto-complete Charging test once battery reaches 100% and stops charging
+    if st.bat_test.mode is .Charging && bl.level_pct >= 99.8 && !bl.charging && st.bat_test.elapsed_sec >= 10.0 {
+        stop_battery_test(mut st, "Battery reached full charge (100%)")
+    }
+}
+
+pub fn handle_tick(mut st: AppState, dt_sec: f64) needs { HwNative } {
+    st.tick_counter += 1u64
+    st.sample_acc_sec += dt_sec
+    let phase_name = if st.running && st.phase_idx < st.plan.len() {
+        st.plan[st.phase_idx].name.clone()
+    } else if st.bat_test.running {
+        battery_mode_label(st.bat_test.mode)
+    } else {
+        "Idle"
+    }
+
+    // Advance clocks by exact dt_sec
+    if st.running {
+        st.suite_elapsed_sec += dt_sec
+        st.phase_elapsed_sec += dt_sec
+    }
+    if st.bat_test.running {
+        st.bat_test.elapsed_sec += dt_sec
+    }
+
+    // Step active Hardware Diagnostic tests at fast tick rate (50ms when on Hardware Tests tab)
+    step_diagnostics_tick(mut st.diag, dt_sec, st.active_tab == 3u64)
+
+    // Poll sensors every 1.0s to keep 1 Hz recording smooth & low-overhead
+    if st.sample_acc_sec >= 1.0 {
+        st.sample_acc_sec = 0.0
+        let t_val = if st.running { st.suite_elapsed_sec } else { st.tick_counter.to_f64() }
+        st.latest = poll_telemetry_sample(t_val, phase_name)
+        if st.latest.hwinfo_ok {
+            st.hwinfo_launch.status = .Connected
+        }
+        st.battery_live = poll_battery_live(st.battery.full_charge_mwh)
+        push_live_sample(mut st, st.running)
+        if st.bat_test.running {
+            step_battery_test(mut st)
+        }
+    }
+
+    if st.running && st.phase_idx < st.plan.len() {
+        let p = st.plan[st.phase_idx]
+        if p.work is .Idle {
+            if st.phase_elapsed_sec >= p.duration_sec.to_f64() {
+                finish_current_phase(mut st, JobPoll {})
+            }
+        } else {
+            let poll = poll_stress_job()
+            if !poll.running && poll.done {
+                finish_current_phase(mut st, poll)
+            }
+        }
+    }
+}
+
+pub fn export_and_open_report(mut st: AppState) needs { HwNative, std.sys.Fs } {
+    if st.specs.test_start.is_empty() {
+        st.specs.test_start = get_local_time_str(0u32)
+    }
+    if st.specs.test_end.is_empty() {
+        st.specs.test_end = get_local_time_str(0u32)
+    }
+    let ts = get_local_time_str(1u32)
+    let path = "${st.output_dir}\\blood_stress_report_${ts}.html"
+    let html = build_html_report(st.specs, st.battery, st.phase_records.view_of(), st.samples.view_of(), st.bat_test)
+    let ok = try std.sys.write_text(path, html)
+    match move ok {
+        .Ok(_) => {
+            st.last_report_path = path.clone()
+            let _ = open_path_in_shell(path)
+            st.status_line = "Report exported & opened: $path"
+        }
+        .Err(_) => {
+            st.status_line = "Error writing HTML report to $path"
+        }
+    }
+}
+
+pub fn total_mem_errors(st: AppState) -> i64 {
+    let e: i64 = 0
+    if st.has_mem_res { e += st.last_mem.integrity_errors }
+    if st.has_combined_res { e += st.last_combined.mem.integrity_errors }
+    e
+}

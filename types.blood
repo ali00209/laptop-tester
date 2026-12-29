@@ -1,0 +1,515 @@
+namespace stress_suite
+
+@derive(Copy, Eq)
+pub enum SuitePreset {
+    FullSuite
+    QuickSuite
+    CpuOnly
+    MemOnly
+    DiskOnly
+    GpuOnly
+    CombinedOnly
+}
+
+@derive(Copy, Eq)
+pub enum PhaseWork {
+    Idle
+    Cpu
+    Memory
+    Disk
+    Gpu
+    Combined
+}
+
+@derive(Copy, Eq)
+pub enum TabId {
+    Dashboard
+    Benchmarks
+    BatteryTest
+    Sensors
+    System
+}
+
+@derive(Copy, Eq)
+pub enum BatteryTestMode {
+    Charging
+    DischargingIdle
+    DischargingLoad
+}
+
+pub struct BatteryLive {
+    pub present: bool = false
+    pub ac_online: bool = true
+    pub charging: bool = false
+    pub discharging: bool = false
+    pub os_pct: i64 = -1
+    pub level_pct: f64 = 0.0
+    pub capacity_mwh: u64 = 0u64
+    pub voltage_mv: u64 = 0u64
+    pub rate_w: f64 = 0.0
+    pub has_rate: bool = false
+    pub os_life_sec: i64 = -1
+    pub state: str = "Unknown"
+}
+
+pub struct BatteryPoint {
+    pub t_sec: f64 = 0.0
+    pub ts: str = ""
+    pub level_pct: f64 = 0.0
+    pub capacity_mwh: u64 = 0u64
+    pub rate_w: f64 = 0.0
+    pub voltage_mv: u64 = 0u64
+    pub state: str = ""
+    pub cpu_temp: f64 = 0.0
+}
+
+pub struct BatteryTestSession {
+    pub running: bool = false
+    pub completed: bool = false
+    pub mode: BatteryTestMode = .DischargingIdle
+    pub interval_sec: u64 = 15u64
+    pub safety_floor_pct: f64 = 15.0
+    pub started_at: str = ""
+    pub ended_at: str = ""
+    pub elapsed_sec: f64 = 0.0
+    pub next_record_sec: f64 = 0.0
+    pub start_pct: f64 = 0.0
+    pub start_mwh: u64 = 0u64
+    pub current_pct: f64 = 0.0
+    pub current_mwh: u64 = 0u64
+    pub min_pct: f64 = 0.0
+    pub max_pct: f64 = 0.0
+    pub avg_rate_w: f64 = 0.0
+    pub rate_w_samples: u64 = 0u64
+    pub rate_pct_per_hr: f64 = 0.0
+    pub est_remaining_sec: i64 = -1
+    pub est_full_runtime_sec: i64 = -1
+    pub est_time_to_full_sec: i64 = -1
+    pub load_active: bool = false
+    pub status_msg: str = "Select Charging or Discharging mode and interval, then press Start."
+    pub points: Vec<BatteryPoint> = []
+    pub chart_levels: Vec<f64> = []
+    pub chart_rates: Vec<f64> = []
+}
+
+@derive(Copy, Eq)
+pub enum SensorFilter {
+    All
+    Temperature
+    Fan
+    PowerClock
+    Usage
+}
+
+@derive(Copy, Eq)
+pub enum HwinfoLaunchStatus {
+    Connected
+    NeedsSm2
+    LaunchFailed
+    NotFound
+}
+
+pub struct HwinfoLaunchInfo {
+    pub status: HwinfoLaunchStatus = .NotFound
+    pub installed: bool = false
+    pub exe_path: str = ""
+    pub message: str = ""
+}
+
+pub struct SystemSpecs {
+    pub computer_name: str = "Windows-PC"
+    pub manufacturer: str = "Unknown"
+    pub model: str = "Unknown"
+    pub bios: str = "Unknown"
+    pub os: str = "Windows"
+    pub cpu: str = "Unknown CPU"
+    pub cores: u64 = 1u64
+    pub threads: u64 = 1u64
+    pub base_mhz: u64 = 0u64
+    pub ram_gb: f64 = 0.0
+    pub avail_ram_mb: u64 = 4096u64
+    pub gpu: str = "Unknown GPU"
+    pub gpu_vram_mb: u64 = 0u64
+    pub disk: str = "System Volume C:"
+    pub test_start: str = ""
+    pub test_end: str = ""
+    pub total_duration_sec: f64 = 0.0
+}
+
+pub struct BatteryInfo {
+    pub present: bool = false
+    pub name: str = "None"
+    pub manufacturer: str = "N/A"
+    pub serial_number: str = "N/A"
+    pub chemistry: str = "N/A"
+    pub design_capacity_mwh: u64 = 0u64
+    pub full_charge_mwh: u64 = 0u64
+    pub health_pct: f64 = 0.0
+    pub wear_pct: f64 = 0.0
+    pub cycle_count: u64 = 0u64
+    pub design_voltage_mv: u64 = 0u64
+    pub start_charge_pct: i64 = 0
+    pub end_charge_pct: i64 = 0
+    pub charge_delta_pct: i64 = 0
+    pub power_source: str = "Unknown"
+    pub health_grade: str = "N/A"
+    pub est_stress_load_w: f64 = 45.0
+    pub est_stress_runtime_min: u64 = 0u64
+    pub est_light_runtime_min: u64 = 0u64
+}
+
+pub struct SensorReading {
+    pub sensor_type: u64 = 0u64
+    pub sensor_name: str = ""
+    pub label: str = ""
+    pub unit: str = ""
+    pub value: f64 = 0.0
+    pub value_min: f64 = 0.0
+    pub value_max: f64 = 0.0
+}
+
+pub struct TelemetrySample {
+    pub t_sec: f64 = 0.0
+    pub ts: str = ""
+    pub phase: str = "Idle"
+    pub hwinfo_ok: bool = false
+    pub cpu_temp: f64 = 0.0
+    pub has_cpu_temp: bool = false
+    pub cpu_temp_is_acpi: bool = false
+    pub gpu_temp: f64 = 0.0
+    pub has_gpu_temp: bool = false
+    pub ssd_temp: f64 = 0.0
+    pub has_ssd_temp: bool = false
+    pub pch_temp: f64 = 0.0
+    pub vrm_temp: f64 = 0.0
+    pub fan_rpm: f64 = 0.0
+    pub has_fan: bool = false
+    pub fan_unit: str = "RPM"
+    pub cpu_clock_mhz: f64 = 0.0
+    pub cpu_power_w: f64 = 0.0
+    pub gpu_power_w: f64 = 0.0
+    pub cpu_usage: f64 = 0.0
+    pub gpu_usage: f64 = 0.0
+    pub ram_load: f64 = 0.0
+    pub disk_activity: f64 = 0.0
+    pub disk_read_mbs: f64 = 0.0
+    pub disk_write_mbs: f64 = 0.0
+    pub throttled: bool = false
+    pub power_limited: bool = false
+    pub bat_pct: i64 = -1
+    pub sensors: Vec<SensorReading> = []
+}
+
+@derive(Copy)
+pub struct MemResult {
+    pub allocated_gb: f64 = 0.0
+    pub bandwidth_gbs: f64 = 0.0
+    pub integrity_errors: i64 = 0
+    pub total_bytes: i64 = 0
+}
+
+@derive(Copy)
+pub struct DiskResult {
+    pub seq_write_mbs: f64 = 0.0
+    pub seq_read_mbs: f64 = 0.0
+    pub random_4k_iops: f64 = 0.0
+    pub total_gb: f64 = 0.0
+}
+
+pub struct GpuResult {
+    pub used_d3d11: bool = false
+    pub status_msg: str = ""
+    pub total_dispatches: i64 = 0
+    pub dispatches_per_sec: f64 = 0.0
+    pub estimated_gflops: f64 = 0.0
+}
+
+pub struct CombinedResult {
+    pub cpu_mflops: f64 = 0.0
+    pub mem: MemResult = MemResult {}
+    pub disk: DiskResult = DiskResult {}
+    pub gpu: GpuResult = GpuResult {}
+}
+
+pub struct PhasePlan {
+    pub name: str
+    pub work: PhaseWork
+    pub duration_sec: u64
+    pub alloc_pct: u64 = 65u64
+    pub alloc_cap_mb: u64 = 6144u64
+}
+
+pub struct PhaseRecord {
+    pub name: str = ""
+    pub work: PhaseWork = .Idle
+    pub start_sec: f64 = 0.0
+    pub end_sec: f64 = 0.0
+    pub cpu_mflops: f64 = 0.0
+    pub mem: MemResult = MemResult {}
+    pub disk: DiskResult = DiskResult {}
+    pub gpu: GpuResult = GpuResult {}
+    pub combined: CombinedResult = CombinedResult {}
+    pub completed: bool = false
+}
+
+pub struct JobPoll {
+    pub running: bool = false
+    pub done: bool = false
+    pub kind: u64 = 0u64
+    pub elapsed_sec: f64 = 0.0
+    pub duration_sec: u64 = 1u64
+    pub cpu_mflops: f64 = 0.0
+    pub mem: MemResult = MemResult {}
+    pub disk: DiskResult = DiskResult {}
+    pub gpu: GpuResult = GpuResult {}
+}
+
+@derive(Copy)
+pub struct StatSummary {
+    pub count: u64 = 0u64
+    pub min: f64 = 0.0
+    pub avg: f64 = 0.0
+    pub max: f64 = 0.0
+}
+
+pub fn build_plan(preset: SuitePreset) -> Vec<PhasePlan> {
+    let plan: Vec<PhasePlan> = []
+    match preset {
+        SuitePreset.FullSuite => {
+            plan.push(PhasePlan { name: "Baseline (Idle)", work: .Idle, duration_sec: 10u64 })
+            plan.push(PhasePlan { name: "CPU Stress", work: .Cpu, duration_sec: 30u64 })
+            plan.push(PhasePlan { name: "Cooldown 1", work: .Idle, duration_sec: 8u64 })
+            plan.push(PhasePlan { name: "Memory Stress", work: .Memory, duration_sec: 30u64, alloc_pct: 65u64, alloc_cap_mb: 6144u64 })
+            plan.push(PhasePlan { name: "Cooldown 2", work: .Idle, duration_sec: 5u64 })
+            plan.push(PhasePlan { name: "Disk Stress", work: .Disk, duration_sec: 30u64 })
+            plan.push(PhasePlan { name: "Cooldown 3", work: .Idle, duration_sec: 5u64 })
+            plan.push(PhasePlan { name: "GPU Stress", work: .Gpu, duration_sec: 30u64 })
+            plan.push(PhasePlan { name: "Cooldown 4", work: .Idle, duration_sec: 8u64 })
+            plan.push(PhasePlan { name: "Combined Burn-In", work: .Combined, duration_sec: 30u64, alloc_pct: 35u64, alloc_cap_mb: 3072u64 })
+            plan.push(PhasePlan { name: "Final Cooldown", work: .Idle, duration_sec: 15u64 })
+        }
+        SuitePreset.QuickSuite => {
+            plan.push(PhasePlan { name: "Baseline (Idle)", work: .Idle, duration_sec: 4u64 })
+            plan.push(PhasePlan { name: "CPU Stress", work: .Cpu, duration_sec: 10u64 })
+            plan.push(PhasePlan { name: "Cooldown 1", work: .Idle, duration_sec: 3u64 })
+            plan.push(PhasePlan { name: "Memory Stress", work: .Memory, duration_sec: 10u64, alloc_pct: 50u64, alloc_cap_mb: 4096u64 })
+            plan.push(PhasePlan { name: "Disk Stress", work: .Disk, duration_sec: 10u64 })
+            plan.push(PhasePlan { name: "GPU Stress", work: .Gpu, duration_sec: 10u64 })
+            plan.push(PhasePlan { name: "Combined Burn-In", work: .Combined, duration_sec: 10u64, alloc_pct: 30u64, alloc_cap_mb: 2048u64 })
+            plan.push(PhasePlan { name: "Final Cooldown", work: .Idle, duration_sec: 5u64 })
+        }
+        SuitePreset.CpuOnly => {
+            plan.push(PhasePlan { name: "Baseline (Idle)", work: .Idle, duration_sec: 3u64 })
+            plan.push(PhasePlan { name: "CPU Stress", work: .Cpu, duration_sec: 20u64 })
+            plan.push(PhasePlan { name: "Final Cooldown", work: .Idle, duration_sec: 5u64 })
+        }
+        SuitePreset.MemOnly => {
+            plan.push(PhasePlan { name: "Baseline (Idle)", work: .Idle, duration_sec: 3u64 })
+            plan.push(PhasePlan { name: "Memory Stress", work: .Memory, duration_sec: 20u64, alloc_pct: 65u64, alloc_cap_mb: 6144u64 })
+            plan.push(PhasePlan { name: "Final Cooldown", work: .Idle, duration_sec: 4u64 })
+        }
+        SuitePreset.DiskOnly => {
+            plan.push(PhasePlan { name: "Baseline (Idle)", work: .Idle, duration_sec: 3u64 })
+            plan.push(PhasePlan { name: "Disk Stress", work: .Disk, duration_sec: 20u64 })
+            plan.push(PhasePlan { name: "Final Cooldown", work: .Idle, duration_sec: 4u64 })
+        }
+        SuitePreset.GpuOnly => {
+            plan.push(PhasePlan { name: "Baseline (Idle)", work: .Idle, duration_sec: 3u64 })
+            plan.push(PhasePlan { name: "GPU Stress", work: .Gpu, duration_sec: 20u64 })
+            plan.push(PhasePlan { name: "Final Cooldown", work: .Idle, duration_sec: 5u64 })
+        }
+        SuitePreset.CombinedOnly => {
+            plan.push(PhasePlan { name: "Baseline (Idle)", work: .Idle, duration_sec: 3u64 })
+            plan.push(PhasePlan { name: "Combined Burn-In", work: .Combined, duration_sec: 25u64, alloc_pct: 35u64, alloc_cap_mb: 3072u64 })
+            plan.push(PhasePlan { name: "Final Cooldown", work: .Idle, duration_sec: 8u64 })
+        }
+    }
+    plan
+}
+
+pub fn work_kind_code(work: PhaseWork) -> u32 {
+    match work {
+        PhaseWork.Idle => 0u32
+        PhaseWork.Cpu => 1u32
+        PhaseWork.Memory => 2u32
+        PhaseWork.Disk => 3u32
+        PhaseWork.Gpu => 4u32
+        PhaseWork.Combined => 5u32
+    }
+}
+
+pub fn compute_alloc_mb(avail_mb: u64, pct: u64, cap_mb: u64) -> u32 {
+    let raw = (avail_mb * pct) / 100u64
+    let min_mb = if cap_mb < 1024u64 { cap_mb } else { 1024u64 }
+    let clamped = std.num.clamp<u64>(raw, min_mb, cap_mb)
+    clamped.to_u32()
+}
+
+pub fn stats_add(st: StatSummary, val: f64) -> StatSummary {
+    if st.count == 0u64 {
+        StatSummary { count: 1u64, min: val, avg: val, max: val }
+    } else {
+        let new_min = if val < st.min { val } else { st.min }
+        let new_max = if val > st.max { val } else { st.max }
+        let total = st.avg * st.count.to_f64() + val
+        let new_count = st.count + 1u64
+        StatSummary { count: new_count, min: new_min, avg: total / new_count.to_f64(), max: new_max }
+    }
+}
+
+pub fn fmt_f64_0(val: f64) -> str {
+    let neg = val < 0.0
+    let a = if neg { -val } else { val }
+    let n = (a + 0.5).to_u64()
+    if neg && n > 0u64 { "-$n" } else { "$n" }
+}
+
+pub fn fmt_f64_1(val: f64) -> str {
+    let neg = val < 0.0
+    let a = if neg { -val } else { val }
+    let scaled = (a * 10.0 + 0.5).to_u64()
+    let whole = scaled / 10u64
+    let frac = scaled % 10u64
+    if neg && scaled > 0u64 { "-$whole.$frac" } else { "$whole.$frac" }
+}
+
+pub fn fmt_f64_2(val: f64) -> str {
+    let neg = val < 0.0
+    let a = if neg { -val } else { val }
+    let scaled = (a * 100.0 + 0.5).to_u64()
+    let whole = scaled / 100u64
+    let frac = scaled % 100u64
+    let pad = if frac < 10u64 { "0" } else { "" }
+    if neg && scaled > 0u64 { "-$whole.$pad$frac" } else { "$whole.$pad$frac" }
+}
+
+pub fn fmt_u64_commas(n: u64) -> str {
+    let raw = "$n"
+    let len = raw.len()
+    if len <= 3u64 { return raw }
+    let b = std.bytes.Bytes.with_capacity(len + len / 3u64)
+    for i in 0..len {
+        let rem = len - i
+        if i > 0u64 && (rem % 3u64) == 0u64 {
+            b.push_byte(',')
+        }
+        b.push_byte(raw.byte(i))
+    }
+    b.to_str() ?? raw
+}
+
+pub fn fmt_duration_min(mins: u64) -> str {
+    if mins == 0u64 { return "N/A" }
+    let h = mins / 60u64
+    let m = mins % 60u64
+    if h > 0u64 { "${h}h ${m}m" } else { "${m} min" }
+}
+
+pub fn fmt_elapsed_hms(sec_f: f64) -> str {
+    let total = if sec_f < 0.0 { 0u64 } else { sec_f.to_u64() }
+    let h = total / 3600u64
+    let m = (total % 3600u64) / 60u64
+    let s = total % 60u64
+    let hp = if h < 10u64 { "0" } else { "" }
+    let mp = if m < 10u64 { "0" } else { "" }
+    let sp = if s < 10u64 { "0" } else { "" }
+    "${hp}${h}:${mp}${m}:${sp}${s}"
+}
+
+pub fn fmt_runtime_sec(sec: i64) -> str {
+    if sec <= 0 { return "Calculating..." }
+    let total = sec.to_u64()
+    let h = total / 3600u64
+    let m = (total % 3600u64) / 60u64
+    if h > 0u64 { "${h}h ${m}m" } else if m > 0u64 { "${m} min" } else { "< 1 min" }
+}
+
+pub fn battery_mode_label(mode: BatteryTestMode) -> str {
+    match mode {
+        BatteryTestMode.Charging => "Charging Test"
+        BatteryTestMode.DischargingIdle => "Discharging Test (Normal / Idle)"
+        BatteryTestMode.DischargingLoad => "Discharging Test (Under CPU Load)"
+    }
+}
+
+pub fn compute_battery_estimates(
+    mode: BatteryTestMode,
+    elapsed_sec: f64,
+    start_pct: f64,
+    current_pct: f64,
+    full_mwh: u64,
+    live_rate_w: f64,
+    has_live_rate: bool,
+    os_life_sec: i64,
+) -> (f64, i64, i64, i64) {
+    // Returns: (rate_pct_per_hr, est_remaining_sec, est_full_runtime_sec, est_time_to_full_sec)
+    let delta = current_pct - start_pct
+    let full_wh = full_mwh.to_f64() / 1000.0
+    match mode {
+        BatteryTestMode.Charging => {
+            let rate_hr: f64 = 0.0
+            if elapsed_sec >= 15.0 && delta > 0.15 {
+                rate_hr = (delta / elapsed_sec) * 3600.0
+            } else if has_live_rate && live_rate_w > 0.3 && full_wh > 0.1 {
+                rate_hr = (live_rate_w / full_wh) * 100.0
+            }
+            let to_full: i64 = if current_pct >= 99.5 {
+                0
+            } else if rate_hr > 0.1 {
+                (((100.0 - current_pct) / rate_hr) * 3600.0).to_i64()
+            } else {
+                -1
+            }
+            (rate_hr, -1, -1, to_full)
+        }
+        BatteryTestMode.DischargingIdle | BatteryTestMode.DischargingLoad => {
+            let drain_hr: f64 = 0.0
+            if elapsed_sec >= 15.0 && delta < -0.15 {
+                drain_hr = ((-delta) / elapsed_sec) * 3600.0
+            } else if has_live_rate && live_rate_w < -0.3 && full_wh > 0.1 {
+                drain_hr = ((-live_rate_w) / full_wh) * 100.0
+            } else if has_live_rate && live_rate_w > 0.3 && full_wh > 0.1 {
+                // Some Windows drivers report discharge rate as positive magnitude while discharging
+                drain_hr = (live_rate_w / full_wh) * 100.0
+            }
+            let rem: i64 = if drain_hr > 0.1 {
+                ((current_pct / drain_hr) * 3600.0).to_i64()
+            } else if os_life_sec > 0 {
+                os_life_sec
+            } else {
+                -1
+            }
+            let full_rt: i64 = if drain_hr > 0.1 {
+                ((100.0 / drain_hr) * 3600.0).to_i64()
+            } else if os_life_sec > 0 && current_pct > 1.0 {
+                ((os_life_sec.to_f64() / current_pct) * 100.0).to_i64()
+            } else {
+                -1
+            }
+            (-drain_hr, rem, full_rt, -1)
+        }
+    }
+}
+
+pub fn sensor_category_name(sensor_type: u64) -> str {
+    match sensor_type {
+        1u64 => "Temperature"
+        2u64 => "Voltage"
+        3u64 => "Fan"
+        4u64 => "Current"
+        5u64 => "Power"
+        6u64 => "Clock"
+        7u64 => "Usage"
+        _ => "Other"
+    }
+}
+
+pub fn sensor_matches_filter(sensor_type: u64, filter: SensorFilter) -> bool {
+    match filter {
+        SensorFilter.All => true
+        SensorFilter.Temperature => sensor_type == 1u64
+        SensorFilter.Fan => sensor_type == 3u64
+        SensorFilter.PowerClock => sensor_type == 5u64 || sensor_type == 6u64 || sensor_type == 2u64 || sensor_type == 4u64
+        SensorFilter.Usage => sensor_type == 7u64 || sensor_type == 8u64
+    }
+}

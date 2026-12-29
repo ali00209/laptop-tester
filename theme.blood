@@ -1,0 +1,288 @@
+/// Unified Industrial Slate & Cobalt Design System:
+/// - Strict 0px border radius everywhere (no rounded corners or capsules)
+/// - 100% solid opaque colors everywhere (no alpha translucency, no gradients)
+/// - High-contrast visual distinction between Disabled, Enabled, and Selected states
+namespace stress_suite
+
+// ---- Solid 100%-Opaque Color Palette ----
+pub fn p_bg() -> ui.Color { ui.Color.from_rgb(0x0d1117u32, 1.0) }
+pub fn p_surface() -> ui.Color { ui.Color.from_rgb(0x161b22u32, 1.0) }
+pub fn p_surface2() -> ui.Color { ui.Color.from_rgb(0x21262du32, 1.0) }
+pub fn p_surface_hover() -> ui.Color { ui.Color.from_rgb(0x30363du32, 1.0) }
+pub fn p_surface_pressed() -> ui.Color { ui.Color.from_rgb(0x3b434fu32, 1.0) }
+pub fn p_border() -> ui.Color { ui.Color.from_rgb(0x30363du32, 1.0) }
+pub fn p_border_strong() -> ui.Color { ui.Color.from_rgb(0x484f58u32, 1.0) }
+pub fn p_row_alt() -> ui.Color { ui.Color.from_rgb(0x1b212au32, 1.0) }
+
+// Disabled controls (100% opaque, flat recessed surface + muted border & text)
+pub fn p_disabled_bg() -> ui.Color { ui.Color.from_rgb(0x11151bu32, 1.0) }
+pub fn p_disabled_border() -> ui.Color { ui.Color.from_rgb(0x1f242cu32, 1.0) }
+pub fn p_disabled_fg() -> ui.Color { ui.Color.from_rgb(0x4b5563u32, 1.0) }
+
+// Text
+pub fn p_text() -> ui.Color { ui.Color.from_rgb(0xf0f6fcu32, 1.0) }
+pub fn p_muted() -> ui.Color { ui.Color.from_rgb(0x8b949eu32, 1.0) }
+pub fn p_white() -> ui.Color { ui.Color.from_rgb(0xffffffu32, 1.0) }
+
+// Primary / Selected Cobalt Blue
+pub fn p_accent() -> ui.Color { ui.Color.from_rgb(0x2563ebu32, 1.0) }
+pub fn p_accent_hover() -> ui.Color { ui.Color.from_rgb(0x1d4ed8u32, 1.0) }
+pub fn p_accent_pressed() -> ui.Color { ui.Color.from_rgb(0x1e40afu32, 1.0) }
+pub fn p_accent_border() -> ui.Color { ui.Color.from_rgb(0x60a5fau32, 1.0) }
+pub fn p_accent_bg() -> ui.Color { ui.Color.from_rgb(0x102347u32, 1.0) }
+pub fn p_accent_fg() -> ui.Color { ui.Color.from_rgb(0x93c5fdu32, 1.0) }
+
+// Semantic Solid Colors (100% opaque)
+pub fn p_green() -> ui.Color { ui.Color.from_rgb(0x22c55eu32, 1.0) }
+pub fn p_green_bg() -> ui.Color { ui.Color.from_rgb(0x0f291au32, 1.0) }
+pub fn p_green_fg() -> ui.Color { ui.Color.from_rgb(0x4ade80u32, 1.0) }
+
+pub fn p_amber() -> ui.Color { ui.Color.from_rgb(0xf59e0bu32, 1.0) }
+pub fn p_amber_bg() -> ui.Color { ui.Color.from_rgb(0x2b1f0bu32, 1.0) }
+pub fn p_amber_fg() -> ui.Color { ui.Color.from_rgb(0xfbbf24u32, 1.0) }
+
+pub fn p_red() -> ui.Color { ui.Color.from_rgb(0xef4444u32, 1.0) }
+pub fn p_red_btn() -> ui.Color { ui.Color.from_rgb(0xb91c1cu32, 1.0) }
+pub fn p_red_hover() -> ui.Color { ui.Color.from_rgb(0xdc2626u32, 1.0) }
+pub fn p_red_pressed() -> ui.Color { ui.Color.from_rgb(0x991b1bu32, 1.0) }
+pub fn p_red_bg() -> ui.Color { ui.Color.from_rgb(0x2c1215u32, 1.0) }
+pub fn p_red_fg() -> ui.Color { ui.Color.from_rgb(0xf87171u32, 1.0) }
+
+pub fn p_sky() -> ui.Color { ui.Color.from_rgb(0x38bdf8u32, 1.0) }
+pub fn p_sky_bg() -> ui.Color { ui.Color.from_rgb(0x0d2538u32, 1.0) }
+pub fn p_sky_fg() -> ui.Color { ui.Color.from_rgb(0x7dd3fcu32, 1.0) }
+
+pub fn p_purple() -> ui.Color { ui.Color.from_rgb(0xa78bfau32, 1.0) }
+pub fn p_pink() -> ui.Color { ui.Color.from_rgb(0xf472b6u32, 1.0) }
+pub fn p_cyan() -> ui.Color { ui.Color.from_rgb(0x2dd4bfu32, 1.0) }
+pub fn p_grid() -> ui.Color { ui.Color.from_rgb(0x21262du32, 1.0) }
+pub fn p_grid_mid() -> ui.Color { ui.Color.from_rgb(0x30363du32, 1.0) }
+
+// ---- Button & Control Primitives (Strict radius = 0.0, opacity = 1.0) ----
+
+@derive(Copy, Eq)
+pub enum SharpBtnKind {
+    Primary
+    Secondary
+    Danger
+}
+
+@derive(Copy, Eq)
+pub enum SharpBtnState {
+    Enabled
+    Selected
+    Disabled
+}
+
+@derive(Copy, Eq)
+pub enum SharpBtnSize {
+    Sm
+    Md
+    Lg
+}
+
+@derive(Copy, Eq)
+pub enum SharpTone {
+    Neutral
+    Info
+    Ok
+    Warn
+    Danger
+    Accent
+}
+
+@derive(Copy)
+pub struct SharpBtnSpec {
+    pub kind: SharpBtnKind = .Secondary
+    pub state: SharpBtnState = .Enabled
+    pub size: SharpBtnSize = .Md
+    pub fill: bool = false
+    pub fixed_w: f32 = 0.0
+}
+
+pub fn sharp_card_style(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(p_surface())
+        border: .Some(p_border())
+        border_w: 1.0
+        radius: 0.0
+        pad: ui.Insets.xy(16.0, 14.0)
+    })
+}
+
+pub fn sharp_button(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    spec: SharpBtnSpec,
+    move msg: Msg,
+) {
+    let (h, font_pt, pad) = match spec.size {
+        SharpBtnSize.Sm => (28.0f32, 11.5f32, ui.Insets.xy(10.0, 4.0))
+        SharpBtnSize.Md => (34.0f32, 12.5f32, ui.Insets.xy(14.0, 6.0))
+        SharpBtnSize.Lg => (42.0f32, 13.5f32, ui.Insets.xy(16.0, 9.0))
+    }
+    let w: ui.Sizing = if spec.fixed_w > 0.0 {
+        .Fixed { pt: spec.fixed_w }
+    } else if spec.fill {
+        .Fill
+    } else {
+        .Hug
+    }
+
+    if spec.state is .Disabled {
+        let _ = move msg
+        let st = v.style(ui.Style {
+            bg: .Some(p_disabled_bg())
+            border: .Some(p_disabled_border())
+            border_w: 1.0
+            radius: 0.0
+            pad
+            opacity: 1.0
+        })
+        v.row(key, ui.Box { w, h: .Fixed { pt: h }, align: .Center, justify: .Center, style: st }) { mut v =>
+            v.describe(ui.DISABLED, "")
+            let tx_st = v.style(ui.Style {
+                font: ui.Font.aligned(font_pt, ui.FACE_MEDIUM, .Center)
+                color: .Some(p_disabled_fg())
+                opacity: 1.0
+            })
+            v.text("lbl", label, tx_st)
+        }
+        return
+    }
+
+    let (bg, hover, pressed, fg, border, bw) = if spec.state is .Selected {
+        (p_accent(), p_accent_hover(), p_accent_pressed(), p_white(), p_accent_border(), 2.0f32)
+    } else {
+        match spec.kind {
+            SharpBtnKind.Primary => (p_accent(), p_accent_hover(), p_accent_pressed(), p_white(), p_accent_border(), 1.0f32)
+            SharpBtnKind.Secondary => (p_surface2(), p_surface_hover(), p_surface_pressed(), p_text(), p_border_strong(), 1.0f32)
+            SharpBtnKind.Danger => (p_red_btn(), p_red_hover(), p_red_pressed(), p_white(), p_red(), 1.0f32)
+        }
+    }
+    let face = if spec.state is .Selected || spec.kind is .Primary { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }
+    let st = v.style(ui.Style {
+        font: ui.Font.aligned(font_pt, face, .Center)
+        bg: .Some(bg)
+        hover_bg: .Some(hover)
+        pressed_bg: .Some(pressed)
+        color: .Some(fg)
+        border: .Some(border)
+        border_w: bw
+        radius: 0.0
+        pad
+        opacity: 1.0
+    })
+    v.button_box(key, label, w, .Fixed { pt: h }, st, move msg)
+}
+
+pub fn sharp_badge(mut v: ui.View<Msg>, key: str, label: str, tone: SharpTone) {
+    let (bg, border, fg) = match tone {
+        SharpTone.Neutral => (p_surface2(), p_border(), p_muted())
+        SharpTone.Info => (p_sky_bg(), p_sky(), p_sky_fg())
+        SharpTone.Ok => (p_green_bg(), p_green(), p_green_fg())
+        SharpTone.Warn => (p_amber_bg(), p_amber(), p_amber_fg())
+        SharpTone.Danger => (p_red_bg(), p_red(), p_red_fg())
+        SharpTone.Accent => (p_accent(), p_accent_border(), p_white())
+    }
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        border: .Some(border)
+        border_w: 1.0
+        radius: 0.0
+        pad: ui.Insets.xy(8.0, 3.0)
+        opacity: 1.0
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center, style: st }) { mut v =>
+        let tx = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), color: .Some(fg), opacity: 1.0 })
+        v.text("lbl", label, tx)
+    }
+}
+
+pub fn sharp_progress_bar(mut v: ui.View<Msg>, key: str, frac: f32, fill_col: ui.Color) {
+    let clamped = ui.clamp01(frac)
+    let rest = 1.0 - clamped
+    let cols: [ui.GridTrack; 2] = if clamped <= 0.001 {
+        [.Fixed { pt: 0.0 }, .Fr { n: 1.0 }]
+    } else if rest <= 0.001 {
+        [.Fr { n: 1.0 }, .Fixed { pt: 0.0 }]
+    } else {
+        [.Fr { n: clamped }, .Fr { n: rest }]
+    }
+    let track_st = v.style(ui.Style {
+        bg: .Some(p_surface2())
+        border: .Some(p_border())
+        border_w: 1.0
+        radius: 0.0
+        opacity: 1.0
+    })
+    v.grid(key, ui.Box { w: .Fill, h: .Fixed { pt: 10.0 }, style: track_st }, cols) { mut v =>
+        let f_st = v.style(ui.Style { bg: .Some(fill_col), radius: 0.0, opacity: 1.0 })
+        v.rect("fill", ui.Box { w: .Fill, h: .Fill, style: f_st })
+        v.spacer("rest", .Fill, .Fill)
+    }
+}
+
+pub fn sharp_meter(mut v: ui.View<Msg>, key: str, frac: f32, warn_at: f32, danger_at: f32) {
+    let clamped = ui.clamp01(frac)
+    let col = if clamped >= danger_at { p_red() } else if clamped >= warn_at { p_amber() } else { p_green() }
+    sharp_progress_bar(mut v, key, clamped, col)
+}
+
+pub fn sharp_divider_h(mut v: ui.View<Msg>, key: str) {
+    let st = v.style(ui.Style { bg: .Some(p_border()), radius: 0.0, opacity: 1.0 })
+    v.rect(key, ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st })
+}
+
+pub fn sharp_callout(mut v: ui.View<Msg>, key: str, tone: SharpTone, title: str, message: str) {
+    let (bg, accent, fg) = match tone {
+        SharpTone.Warn => (p_amber_bg(), p_amber(), p_amber_fg())
+        SharpTone.Danger => (p_red_bg(), p_red(), p_red_fg())
+        SharpTone.Ok => (p_green_bg(), p_green(), p_green_fg())
+        SharpTone.Info => (p_sky_bg(), p_sky(), p_sky_fg())
+        _ => (p_surface2(), p_border_strong(), p_text())
+    }
+    let outer_st = v.style(ui.Style {
+        bg: .Some(bg)
+        border: .Some(accent)
+        border_w: 1.0
+        radius: 0.0
+        opacity: 1.0
+    })
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: outer_st }) { mut v =>
+        let bar_st = v.style(ui.Style { bg: .Some(accent), radius: 0.0, opacity: 1.0 })
+        v.rect("bar", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fill, style: bar_st })
+        let inner_st = v.style(ui.Style { pad: ui.Insets.xy(12.0, 9.0), radius: 0.0, opacity: 1.0 })
+        v.col("body", ui.Box { w: .Fill, h: .Hug, gap: 3.0, style: inner_st }) { mut v =>
+            let t_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(fg), opacity: 1.0 })
+            let m_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(p_text()), opacity: 1.0 })
+            v.text("t", title, t_st)
+            v.text("m", message, m_st)
+        }
+    }
+}
+
+pub fn sharp_toggle(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
+    let tag = if on { "[ON]  $label" } else { "[OFF] $label" }
+    let state: SharpBtnState = if on { .Selected } else { .Enabled }
+    sharp_button(mut v, key, tag, SharpBtnSpec { kind: .Secondary, state, size: .Sm }, move msg)
+}
+
+@inline
+pub fn sharp_tabs(
+    mut v: ui.View<Msg>,
+    key: str,
+    labels: [str],
+    active: u64,
+    pick: |u64| -> Msg,
+) {
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+        for i in 0..labels.len() {
+            let state: SharpBtnState = if i == active { .Selected } else { .Enabled }
+            v.col_ix(i, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                sharp_button(mut v, "t", labels[i], SharpBtnSpec { kind: .Secondary, state, size: .Sm }, pick(i))
+            }
+        }
+    }
+}

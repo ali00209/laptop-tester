@@ -1,0 +1,17 @@
+Package {
+    name: "stress_suite"
+    version: "0.1.0"
+    entry: "stress_suite.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true },
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: ["hw_stress_*"]
+        windows: Link {
+            c_sources: ["native/hw_win.c"]
+            c_flags: ["-std=c17", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DCOBJMACROS"]
+            libs: ["d3d11", "d3dcompiler", "dxgi", "dwmapi", "mfplat", "mf", "mfreadwrite", "mfuuid", "ole32", "gdi32", "winmm", "pdh", "kernel32", "advapi32", "shell32", "user32", "setupapi"]
+        }
+    } }
+}

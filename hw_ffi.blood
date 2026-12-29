@@ -1,0 +1,616 @@
+namespace stress_suite
+
+extern service HwNative {
+    fn get_specs(mut buf: [u8]) -> u64 = "hw_stress_get_specs"
+    fn get_battery(mut buf: [u8]) -> u64 = "hw_stress_get_battery"
+    fn poll_battery_live(mut buf: [u8]) -> u64 = "hw_stress_poll_battery_live"
+    fn poll_telemetry(mut buf: [u8]) -> u64 = "hw_stress_poll_telemetry"
+    fn job_start(kind: u32, duration_sec: u32, alloc_mb: u32, scratch: [u8]) -> i32 = "hw_stress_job_start"
+    fn job_poll(mut buf: [u8]) -> u64 = "hw_stress_job_poll"
+    fn job_cancel() -> () = "hw_stress_job_cancel"
+    fn job_wait_stop() -> () = "hw_stress_job_wait_stop"
+    fn local_time(fmt: u32, mut buf: [u8]) -> u64 = "hw_stress_local_time"
+    fn open_path(path: [u8]) -> i32 = "hw_stress_open_path"
+    fn get_display_info(mut buf: [u8]) -> u64 = "hw_stress_get_display_info"
+    fn refresh_start() -> i32 = "hw_stress_refresh_start"
+    fn refresh_stop() -> () = "hw_stress_refresh_stop"
+    fn refresh_poll(mut buf: [u8]) -> u64 = "hw_stress_refresh_poll"
+    fn camera_probe(mut buf: [u8]) -> u64 = "hw_stress_camera_probe"
+    fn camera_start(mirror: i32) -> i32 = "hw_stress_camera_start"
+    fn camera_set_mirror(mirror: i32) -> () = "hw_stress_camera_set_mirror"
+    fn camera_stop() -> () = "hw_stress_camera_stop"
+    fn camera_poll(mut buf: [u8]) -> u64 = "hw_stress_camera_poll"
+    fn poll_keyboard(mut buf: [u8]) -> u64 = "hw_stress_poll_keyboard"
+    fn poll_pointer(mut buf: [u8]) -> u64 = "hw_stress_poll_pointer"
+    fn diag_cleanup() -> () = "hw_stress_diag_cleanup"
+    fn mic_probe(mut buf: [u8]) -> u64 = "hw_stress_mic_probe"
+    fn mic_start() -> i32 = "hw_stress_mic_start"
+    fn mic_stop() -> () = "hw_stress_mic_stop"
+    fn mic_record() -> i32 = "hw_stress_mic_record"
+    fn mic_playback() -> i32 = "hw_stress_mic_playback"
+    fn mic_poll(mut buf: [u8]) -> u64 = "hw_stress_mic_poll"
+    fn spk_probe(mut buf: [u8]) -> u64 = "hw_stress_spk_probe"
+    fn spk_play(mode: i32, freq_hz: i32, volume_pct: i32) -> i32 = "hw_stress_spk_play"
+    fn spk_stop() -> () = "hw_stress_spk_stop"
+    fn spk_poll(mut buf: [u8]) -> u64 = "hw_stress_spk_poll"
+    fn spk_get_native_vol(mut buf: [u8]) -> u64 = "hw_stress_spk_get_native_vol"
+    fn spk_set_native_vol(pct: i32, mute_action: i32) -> i32 = "hw_stress_spk_set_native_vol"
+    fn audio_cleanup() -> () = "hw_stress_audio_cleanup"
+    fn ensure_hwinfo(auto_launch: i32, mut buf: [u8]) -> u64 = "hw_stress_ensure_hwinfo"
+    fn win_configure_titlebar(host: u64, titlebar_h: f32, win_w: f32, action_area_w: f32) -> i32 = "hw_stress_win_configure_titlebar"
+    fn win_minimize(host: u64) -> () = "hw_stress_win_minimize"
+    fn win_max_restore(host: u64) -> () = "hw_stress_win_max_restore"
+    fn win_query_state(host: u64) -> u32 = "hw_stress_win_query_state"
+}
+
+priv fn bytes_to_str(buf: Vec<u8>, len: u64) -> str {
+    let n = std.num.min<u64>(len, buf.len())
+    let sl = buf.slice(0u64, n)
+    std.text.from_utf8(sl) ?? ""
+}
+
+priv fn parse_kv(text: str) -> Map<str, str> {
+    let m = Map.new<str, str>()
+    for line in text.lines() {
+        let trimmed = line.trim()
+        if trimmed.is_empty() { continue }
+        let idx = trimmed.find("=") catch { NotFound { .. } => continue }
+        let k = trimmed[0u64..idx].clone()
+        let v = trimmed[(idx + 1u64)..trimmed.len()].clone()
+        m.insert(move k, move v)
+    }
+    m
+}
+
+priv fn kv_str(m: Map<str, str>, key: str, fallback: str) -> str {
+    m.lookup(key) ?? fallback
+}
+
+priv fn kv_u64(m: Map<str, str>, key: str, fallback: u64) -> u64 {
+    let s = m.lookup(key) ?? ""
+    if s.is_empty() { return fallback }
+    std.num.parse_u64(s) ?? fallback
+}
+
+priv fn kv_i64(m: Map<str, str>, key: str, fallback: i64) -> i64 {
+    let s = m.lookup(key) ?? ""
+    if s.is_empty() { return fallback }
+    std.num.parse_i64(s) ?? fallback
+}
+
+priv fn kv_f64(m: Map<str, str>, key: str, fallback: f64) -> f64 {
+    let s = m.lookup(key) ?? ""
+    if s.is_empty() { return fallback }
+    std.num.parse_f64(s) ?? fallback
+}
+
+pub fn query_system_specs() -> SystemSpecs needs { HwNative } {
+    let buf = Vec.filled<u8>(4096u64, 0u8)
+    let n = HwNative.get_specs(mut buf.items.slice_mut(0u64, 4096u64))
+    let m = parse_kv(bytes_to_str(buf, n))
+    SystemSpecs {
+        computer_name: kv_str(m, "computer", "Windows-PC")
+        manufacturer: kv_str(m, "manufacturer", "Unknown")
+        model: kv_str(m, "model", "Unknown")
+        bios: kv_str(m, "bios", "Unknown")
+        os: kv_str(m, "os", "Windows")
+        cpu: kv_str(m, "cpu", "Unknown CPU")
+        cores: kv_u64(m, "cores", 1u64)
+        threads: kv_u64(m, "threads", 1u64)
+        base_mhz: kv_u64(m, "base_mhz", 0u64)
+        ram_gb: kv_f64(m, "ram_gb", 0.0)
+        avail_ram_mb: kv_u64(m, "avail_ram_mb", 4096u64)
+        gpu: kv_str(m, "gpu", "Unknown GPU")
+        gpu_vram_mb: kv_u64(m, "gpu_vram_mb", 0u64)
+        disk: kv_str(m, "disk", "System Volume C:")
+    }
+}
+
+pub fn query_battery_info() -> BatteryInfo needs { HwNative } {
+    let buf = Vec.filled<u8>(2048u64, 0u8)
+    let n = HwNative.get_battery(mut buf.items.slice_mut(0u64, 2048u64))
+    let m = parse_kv(bytes_to_str(buf, n))
+    let present = kv_u64(m, "present", 0u64) != 0u64
+    let design_mwh = kv_u64(m, "design_mwh", 0u64)
+    let full_mwh = kv_u64(m, "full_mwh", 0u64)
+    let charge = kv_i64(m, "charge_pct", 0)
+    let health = if design_mwh > 0u64 {
+        let raw = (full_mwh.to_f64() / design_mwh.to_f64()) * 100.0
+        if raw > 100.0 { 100.0 } else { raw }
+    } else {
+        0.0
+    }
+    let wear = if design_mwh > 0u64 {
+        let w = 100.0 - health
+        if w < 0.0 { 0.0 } else { w }
+    } else {
+        0.0
+    }
+    let grade = if !present || design_mwh == 0u64 {
+        "N/A"
+    } else if health >= 90.0 {
+        "Excellent"
+    } else if health >= 80.0 {
+        "Good"
+    } else if health >= 60.0 {
+        "Fair (Degraded)"
+    } else {
+        "Replace Recommended"
+    }
+    let full_wh = full_mwh.to_f64() / 1000.0
+    let est_stress_min = if full_wh > 0.0 { ((full_wh / 45.0) * 60.0).to_u64() } else { 0u64 }
+    let est_light_min = if full_wh > 0.0 { ((full_wh / 12.0) * 60.0).to_u64() } else { 0u64 }
+
+    BatteryInfo {
+        present
+        name: kv_str(m, "name", "None")
+        manufacturer: kv_str(m, "manufacturer", "N/A")
+        serial_number: kv_str(m, "serial", "N/A")
+        chemistry: kv_str(m, "chemistry", "N/A")
+        design_capacity_mwh: design_mwh
+        full_charge_mwh: full_mwh
+        health_pct: health
+        wear_pct: wear
+        cycle_count: kv_u64(m, "cycle_count", 0u64)
+        design_voltage_mv: kv_u64(m, "voltage_mv", 0u64)
+        start_charge_pct: charge
+        end_charge_pct: charge
+        charge_delta_pct: 0
+        power_source: kv_str(m, "power_source", "Unknown")
+        health_grade: grade
+        est_stress_load_w: 45.0
+        est_stress_runtime_min: est_stress_min
+        est_light_runtime_min: est_light_min
+    }
+}
+
+pub fn poll_battery_live(full_charge_mwh: u64) -> BatteryLive needs { HwNative } {
+    let buf = Vec.filled<u8>(1024u64, 0u8)
+    let n = HwNative.poll_battery_live(mut buf.items.slice_mut(0u64, 1024u64))
+    parse_battery_live_text(bytes_to_str(buf, n), full_charge_mwh)
+}
+
+pub fn parse_battery_live_text(text: str, full_charge_mwh: u64) -> BatteryLive {
+    let m = parse_kv(text)
+    let present = kv_u64(m, "present", 0u64) != 0u64
+    let ac_online = kv_u64(m, "ac_online", 1u64) != 0u64
+    let charging = kv_u64(m, "charging", 0u64) != 0u64
+    let discharging = kv_u64(m, "discharging", 0u64) != 0u64
+    let os_pct = kv_i64(m, "charge_pct", -1)
+    let cap_mwh = kv_u64(m, "capacity_mwh", 0u64)
+    let volt_mv = kv_u64(m, "voltage_mv", 0u64)
+    let rate_mw = kv_i64(m, "rate_mw", 0)
+    let has_rate = kv_u64(m, "has_rate", 0u64) != 0u64
+    let os_life = kv_i64(m, "os_life_sec", -1)
+    let state = kv_str(m, "state", "Unknown")
+
+    let exact_pct = if full_charge_mwh > 0u64 && cap_mwh > 0u64 {
+        let p = (cap_mwh.to_f64() / full_charge_mwh.to_f64()) * 100.0
+        std.num.clamp<f64>(p, 0.0, 100.0)
+    } else if os_pct >= 0 {
+        os_pct.to_f64()
+    } else {
+        0.0
+    }
+    let rate_w = rate_mw.to_f64() / 1000.0
+
+    BatteryLive {
+        present
+        ac_online
+        charging
+        discharging
+        os_pct
+        level_pct: exact_pct
+        capacity_mwh: cap_mwh
+        voltage_mv: volt_mv
+        rate_w
+        has_rate
+        os_life_sec: os_life
+        state
+    }
+}
+
+pub fn poll_telemetry_sample(t_sec: f64, phase: str) -> TelemetrySample needs { HwNative } {
+    let buf = Vec.filled<u8>(65536u64, 0u8)
+    let n = HwNative.poll_telemetry(mut buf.items.slice_mut(0u64, 65536u64))
+    let raw = bytes_to_str(buf, n)
+    parse_telemetry_text(raw, t_sec, phase)
+}
+
+pub fn parse_telemetry_text(raw: str, t_sec: f64, phase: str) -> TelemetrySample {
+    let sample = TelemetrySample { t_sec, phase: phase.clone() }
+    for line in raw.lines() {
+        let trimmed = line.trim()
+        if trimmed.is_empty() { continue }
+        let parts = trimmed.split("\t")
+        if parts.len() == 0u64 { continue }
+        if parts[0] == "META" && parts.len() >= 8u64 {
+            sample.hwinfo_ok = (std.num.parse_u64(parts[1]) ?? 0u64) != 0u64
+            sample.cpu_usage = std.num.parse_f64(parts[2]) ?? 0.0
+            sample.ram_load = std.num.parse_f64(parts[3]) ?? 0.0
+            sample.bat_pct = std.num.parse_i64(parts[5]) ?? -1
+            sample.ts = parts[7].clone()
+        } else if parts[0] == "SENS" && parts.len() >= 8u64 {
+            let stype = std.num.parse_u64(parts[1]) ?? 0u64
+            let sname = parts[2].clone()
+            let label = parts[3].clone()
+            let unit = parts[4].clone()
+            let val = std.num.parse_f64(parts[5]) ?? 0.0
+            let vmin = std.num.parse_f64(parts[6]) ?? val
+            let vmax = std.num.parse_f64(parts[7]) ?? val
+
+            if stype == 1u64 {
+                if !label.contains("Distance to TjMAX") {
+                    if label == "CPU Package" || label == "CPU (Tctl/Tdie)" || (!sample.has_cpu_temp && label == "Core Max") {
+                        sample.cpu_temp = val
+                        sample.has_cpu_temp = true
+                        sample.cpu_temp_is_acpi = false
+                    } else if !sample.has_cpu_temp && label == "ACPI Thermal Zone" {
+                        sample.cpu_temp = val
+                        sample.has_cpu_temp = true
+                        sample.cpu_temp_is_acpi = true
+                    } else if label.contains("GPU Core Temperature") || label == "GPU Temperature" {
+                        sample.gpu_temp = val
+                        sample.has_gpu_temp = true
+                    } else if label == "Drive Temperature" || (!sample.has_ssd_temp && label.contains("Drive Temperature")) {
+                        sample.ssd_temp = val
+                        sample.has_ssd_temp = true
+                    } else if label.contains("PCH Temperature") {
+                        sample.pch_temp = val
+                    } else if label.contains("VR VCC") || label.contains("VRM") {
+                        sample.vrm_temp = val
+                    }
+                }
+            } else if stype == 3u64 {
+                if !sample.has_fan || val > sample.fan_rpm {
+                    sample.fan_rpm = val
+                    sample.has_fan = true
+                    sample.fan_unit = if unit.is_empty() { "RPM" } else { unit.clone() }
+                }
+            } else {
+                if label == "Total CPU Usage" {
+                    sample.cpu_usage = val
+                } else if label == "CPU Effective Clock" || (sample.cpu_clock_mhz == 0.0 && label == "Core 0 Clock") {
+                    sample.cpu_clock_mhz = val
+                } else if label == "CPU Package Power" {
+                    sample.cpu_power_w = val
+                } else if label == "IGPU Power" || label == "GPU Power" {
+                    sample.gpu_power_w = val
+                } else if label == "Physical Memory Load" {
+                    sample.ram_load = val
+                } else if label == "Total Activity" {
+                    sample.disk_activity = val
+                } else if label == "Read Rate" {
+                    sample.disk_read_mbs = val
+                } else if label == "Write Rate" {
+                    sample.disk_write_mbs = val
+                } else if label == "GPU GT Usage" || label == "GPU D3D Usage" || label == "GPU Core Load" {
+                    if val > sample.gpu_usage { sample.gpu_usage = val }
+                } else if label.contains("Thermal Throttling") && val >= 1.0 {
+                    sample.throttled = true
+                } else if label.contains("Power Limit Exceeded") && val >= 1.0 {
+                    sample.power_limited = true
+                }
+            }
+
+            sample.sensors.push(SensorReading {
+                sensor_type: stype
+                sensor_name: move sname
+                label: move label
+                unit: move unit
+                value: val
+                value_min: vmin
+                value_max: vmax
+            })
+        }
+    }
+    sample
+}
+
+pub fn start_stress_job(work: PhaseWork, duration_sec: u64, alloc_mb: u32, scratch_path: str) -> i32 needs { HwNative } {
+    let bytes = std.bytes.of_str(scratch_path)
+    HwNative.job_start(work_kind_code(work), duration_sec.to_u32(), alloc_mb, bytes.view_of())
+}
+
+pub fn poll_stress_job() -> JobPoll needs { HwNative } {
+    let buf = Vec.filled<u8>(2048u64, 0u8)
+    let n = HwNative.job_poll(mut buf.items.slice_mut(0u64, 2048u64))
+    let m = parse_kv(bytes_to_str(buf, n))
+    JobPoll {
+        running: kv_u64(m, "running", 0u64) != 0u64
+        done: kv_u64(m, "done", 0u64) != 0u64
+        kind: kv_u64(m, "kind", 0u64)
+        elapsed_sec: kv_f64(m, "elapsed", 0.0)
+        duration_sec: kv_u64(m, "duration", 1u64)
+        cpu_mflops: kv_f64(m, "cpu_mflops", 0.0)
+        mem: MemResult {
+            allocated_gb: kv_f64(m, "mem_alloc_gb", 0.0)
+            bandwidth_gbs: kv_f64(m, "mem_bw_gbs", 0.0)
+            integrity_errors: kv_i64(m, "mem_errors", 0)
+            total_bytes: kv_i64(m, "mem_total_bytes", 0)
+        }
+        disk: DiskResult {
+            seq_write_mbs: kv_f64(m, "disk_seq_w", 0.0)
+            seq_read_mbs: kv_f64(m, "disk_seq_r", 0.0)
+            random_4k_iops: kv_f64(m, "disk_iops", 0.0)
+            total_gb: kv_f64(m, "disk_total_gb", 0.0)
+        }
+        gpu: GpuResult {
+            used_d3d11: kv_u64(m, "gpu_ok", 0u64) != 0u64
+            status_msg: kv_str(m, "gpu_status", "")
+            total_dispatches: kv_i64(m, "gpu_dispatches", 0)
+            dispatches_per_sec: kv_f64(m, "gpu_dps", 0.0)
+            estimated_gflops: kv_f64(m, "gpu_gflops", 0.0)
+        }
+    }
+}
+
+pub fn cancel_stress_job() needs { HwNative } {
+    HwNative.job_cancel()
+}
+
+pub fn wait_stop_stress_job() needs { HwNative } {
+    HwNative.job_wait_stop()
+}
+
+pub fn get_local_time_str(fmt: u32) -> str needs { HwNative } {
+    let buf = Vec.filled<u8>(64u64, 0u8)
+    let n = HwNative.local_time(fmt, mut buf.items.slice_mut(0u64, 64u64))
+    bytes_to_str(buf, n)
+}
+
+pub fn open_path_in_shell(path: str) -> i32 needs { HwNative } {
+    let bytes = std.bytes.of_str(path)
+    HwNative.open_path(bytes.view_of())
+}
+
+pub fn query_display_info() -> DisplayInfo needs { HwNative } {
+    let buf = Vec.filled<u8>(1024u64, 0u8)
+    let n = HwNative.get_display_info(mut buf.items.slice_mut(0u64, 1024u64))
+    let m = parse_kv(bytes_to_str(buf, n))
+    DisplayInfo {
+        monitor: kv_str(m, "monitor", "Primary Display")
+        width: kv_u64(m, "width", 1920u64)
+        height: kv_u64(m, "height", 1080u64)
+        hz: kv_u64(m, "hz", 60u64)
+        bpp: kv_u64(m, "bpp", 32u64)
+        dwm_hz: kv_f64(m, "dwm_hz", 60.0)
+        dwm_frame_ms: kv_f64(m, "dwm_frame_ms", 16.67)
+    }
+}
+
+pub fn start_refresh_probe() -> i32 needs { HwNative } {
+    HwNative.refresh_start()
+}
+
+pub fn stop_refresh_probe() needs { HwNative } {
+    HwNative.refresh_stop()
+}
+
+pub fn poll_refresh_probe() -> RefreshPoll needs { HwNative } {
+    let buf = Vec.filled<u8>(4096u64, 0u8)
+    let n = HwNative.refresh_poll(mut buf.items.slice_mut(0u64, 4096u64))
+    parse_refresh_poll_text(bytes_to_str(buf, n))
+}
+
+pub fn parse_refresh_poll_text(text: str) -> RefreshPoll {
+    let m = parse_kv(text)
+    let recent: Vec<f64> = []
+    let rec_str = kv_str(m, "recent", "")
+    if !rec_str.is_empty() {
+        for tok in rec_str.split(",") {
+            let v = std.num.parse_f64(tok.trim()) ?? 0.0
+            if v > 0.0 { recent.push(v) }
+        }
+    }
+    RefreshPoll {
+        running: kv_u64(m, "running", 0u64) != 0u64
+        measured_hz: kv_f64(m, "measured_hz", 0.0)
+        avg_ms: kv_f64(m, "avg_ms", 0.0)
+        min_ms: kv_f64(m, "min_ms", 0.0)
+        max_ms: kv_f64(m, "max_ms", 0.0)
+        jitter_ms: kv_f64(m, "jitter_ms", 0.0)
+        frames: kv_u64(m, "frames", 0u64)
+        dropped: kv_u64(m, "dropped", 0u64)
+        recent_ms: move recent
+    }
+}
+
+pub fn probe_camera_device() -> (u64, str) needs { HwNative } {
+    let buf = Vec.filled<u8>(512u64, 0u8)
+    let n = HwNative.camera_probe(mut buf.items.slice_mut(0u64, 512u64))
+    let m = parse_kv(bytes_to_str(buf, n))
+    (kv_u64(m, "count", 0u64), kv_str(m, "name", "None detected"))
+}
+
+pub fn start_camera_preview(mirror: bool) -> i32 needs { HwNative } {
+    HwNative.camera_start(if mirror { 1 } else { 0 })
+}
+
+pub fn set_camera_mirror(mirror: bool) needs { HwNative } {
+    HwNative.camera_set_mirror(if mirror { 1 } else { 0 })
+}
+
+pub fn stop_camera_preview() needs { HwNative } {
+    HwNative.camera_stop()
+}
+
+pub fn poll_camera_status() -> CameraPoll needs { HwNative } {
+    let buf = Vec.filled<u8>(1024u64, 0u8)
+    let n = HwNative.camera_poll(mut buf.items.slice_mut(0u64, 1024u64))
+    let m = parse_kv(bytes_to_str(buf, n))
+    CameraPoll {
+        running: kv_u64(m, "running", 0u64) != 0u64
+        device_count: kv_u64(m, "count", 0u64)
+        device_name: kv_str(m, "name", "None detected")
+        status: kv_str(m, "status", "Idle")
+        width: kv_u64(m, "width", 0u64)
+        height: kv_u64(m, "height", 0u64)
+        fps: kv_f64(m, "fps", 0.0)
+        frames: kv_u64(m, "frames", 0u64)
+        avg_luma: kv_f64(m, "luma", 0.0)
+    }
+}
+
+pub fn poll_keyboard_bytes() -> Vec<u8> needs { HwNative } {
+    let buf = Vec.filled<u8>(256u64, 0u8)
+    let _ = HwNative.poll_keyboard(mut buf.items.slice_mut(0u64, 256u64))
+    buf
+}
+
+pub fn poll_pointer_state() -> PointerPoll needs { HwNative } {
+    let buf = Vec.filled<u8>(512u64, 0u8)
+    let n = HwNative.poll_pointer(mut buf.items.slice_mut(0u64, 512u64))
+    let m = parse_kv(bytes_to_str(buf, n))
+    PointerPoll {
+        focused: kv_u64(m, "focused", 0u64) != 0u64
+        screen_x: kv_i64(m, "screen_x", 0)
+        screen_y: kv_i64(m, "screen_y", 0)
+        rel_x: kv_i64(m, "rel_x", 0)
+        rel_y: kv_i64(m, "rel_y", 0)
+        win_w: kv_i64(m, "win_w", 1)
+        win_h: kv_i64(m, "win_h", 1)
+        left_down: kv_u64(m, "lb", 0u64) != 0u64
+        right_down: kv_u64(m, "rb", 0u64) != 0u64
+        middle_down: kv_u64(m, "mb", 0u64) != 0u64
+        wheel_v: kv_i64(m, "wheel_v", 0)
+        wheel_h: kv_i64(m, "wheel_h", 0)
+    }
+}
+
+pub fn cleanup_diagnostics() needs { HwNative } {
+    HwNative.diag_cleanup()
+    HwNative.audio_cleanup()
+}
+
+pub fn probe_mic_device() -> (u64, str) needs { HwNative } {
+    let buf = Vec.filled<u8>(512u64, 0u8)
+    let n = HwNative.mic_probe(mut buf.items.slice_mut(0u64, 512u64))
+    let m = parse_kv(bytes_to_str(buf, n))
+    (kv_u64(m, "count", 0u64), kv_str(m, "name", "No microphone detected"))
+}
+
+pub fn start_mic_monitor() -> i32 needs { HwNative } { HwNative.mic_start() }
+pub fn stop_mic_monitor() needs { HwNative } { HwNative.mic_stop() }
+pub fn start_mic_record() -> i32 needs { HwNative } { HwNative.mic_record() }
+pub fn start_mic_playback() -> i32 needs { HwNative } { HwNative.mic_playback() }
+
+pub fn poll_mic_status() -> MicPoll needs { HwNative } {
+    let buf = Vec.filled<u8>(4096u64, 0u8)
+    let n = HwNative.mic_poll(mut buf.items.slice_mut(0u64, 4096u64))
+    parse_mic_poll_text(bytes_to_str(buf, n))
+}
+
+pub fn parse_mic_poll_text(text: str) -> MicPoll {
+    let m = parse_kv(text)
+    let wave: Vec<f64> = []
+    let w_str = kv_str(m, "wave", "")
+    if !w_str.is_empty() {
+        for tok in w_str.split(",") {
+            let v = std.num.parse_f64(tok.trim()) ?? 0.0
+            wave.push(v)
+        }
+    }
+    MicPoll {
+        running: kv_u64(m, "running", 0u64) != 0u64
+        recording: kv_u64(m, "recording", 0u64) != 0u64
+        playing: kv_u64(m, "playing", 0u64) != 0u64
+        rec_sec: kv_f64(m, "rec_sec", 0.0)
+        device_count: kv_u64(m, "count", 0u64)
+        device_name: kv_str(m, "name", "Default Microphone")
+        status: kv_str(m, "status", "Ready")
+        rms_pct: kv_f64(m, "rms", 0.0)
+        peak_pct: kv_f64(m, "peak", 0.0)
+        max_peak_pct: kv_f64(m, "max_peak", 0.0)
+        db_fs: kv_f64(m, "dbfs", -96.0)
+        clipping: kv_u64(m, "clipping", 0u64) != 0u64
+        wave: move wave
+    }
+}
+
+pub fn probe_spk_device() -> (u64, str) needs { HwNative } {
+    let buf = Vec.filled<u8>(512u64, 0u8)
+    let n = HwNative.spk_probe(mut buf.items.slice_mut(0u64, 512u64))
+    let m = parse_kv(bytes_to_str(buf, n))
+    (kv_u64(m, "count", 0u64), kv_str(m, "name", "No audio output detected"))
+}
+
+pub fn play_speaker_test(mode: i32, freq_hz: i32) -> i32 needs { HwNative } {
+    HwNative.spk_play(mode, freq_hz, 100)
+}
+
+pub fn stop_speaker_test() needs { HwNative } { HwNative.spk_stop() }
+
+pub fn get_native_speaker_volume() -> (i32, bool, bool) needs { HwNative } {
+    let buf = Vec.filled<u8>(256u64, 0u8)
+    let n = HwNative.spk_get_native_vol(mut buf.items.slice_mut(0u64, 256u64))
+    let m = parse_kv(bytes_to_str(buf, n))
+    let pct = kv_i64(m, "vol_pct", 50).to_i32()
+    let muted = kv_u64(m, "muted", 0u64) != 0u64
+    let ok = kv_u64(m, "ok", 0u64) != 0u64
+    (pct, muted, ok)
+}
+
+pub fn set_native_speaker_volume(pct: i32, mute_action: i32) -> i32 needs { HwNative } {
+    HwNative.spk_set_native_vol(pct, mute_action)
+}
+
+pub fn configure_custom_titlebar(host: u64, titlebar_h: f32, win_w: f32, action_area_w: f32) -> i32 needs { HwNative } {
+    if host == 0u64 { return -1 }
+    HwNative.win_configure_titlebar(host, titlebar_h, win_w, action_area_w)
+}
+
+pub fn minimize_window(host: u64) needs { HwNative } {
+    if host != 0u64 { HwNative.win_minimize(host) }
+}
+
+pub fn max_restore_window(host: u64) needs { HwNative } {
+    if host != 0u64 { HwNative.win_max_restore(host) }
+}
+
+pub fn query_window_state(host: u64) -> (bool, bool) needs { HwNative } {
+    if host == 0u64 { return (false, false) }
+    let bits = HwNative.win_query_state(host)
+    ((bits & 1u32) != 0u32, (bits & 2u32) != 0u32)
+}
+
+pub fn ensure_hwinfo_started(auto_launch: bool) -> HwinfoLaunchInfo needs { HwNative } {
+    let buf = Vec.filled<u8>(1024u64, 0u8)
+    let n = HwNative.ensure_hwinfo(if auto_launch { 1 } else { 0 }, mut buf.items.slice_mut(0u64, 1024u64))
+    parse_hwinfo_launch_text(bytes_to_str(buf, n))
+}
+
+pub fn parse_hwinfo_launch_text(text: str) -> HwinfoLaunchInfo {
+    let m = parse_kv(text)
+    let st_str = kv_str(m, "status", "not_found")
+    let status: HwinfoLaunchStatus = if st_str == "connected" {
+        .Connected
+    } else if st_str == "no_sm2" {
+        .NeedsSm2
+    } else if st_str == "launch_failed" {
+        .LaunchFailed
+    } else {
+        .NotFound
+    }
+    HwinfoLaunchInfo {
+        status
+        installed: kv_u64(m, "installed", 0u64) != 0u64
+        exe_path: kv_str(m, "path", "")
+        message: kv_str(m, "msg", "")
+    }
+}
+
+pub fn poll_spk_status() -> SpkPoll needs { HwNative } {
+    let buf = Vec.filled<u8>(512u64, 0u8)
+    let n = HwNative.spk_poll(mut buf.items.slice_mut(0u64, 512u64))
+    let m = parse_kv(bytes_to_str(buf, n))
+    SpkPoll {
+        playing: kv_u64(m, "playing", 0u64) != 0u64
+        left_lvl: kv_f64(m, "left", 0.0)
+        right_lvl: kv_f64(m, "right", 0.0)
+        native_vol_pct: kv_i64(m, "native_vol", 50).to_i32()
+        native_muted: kv_u64(m, "native_muted", 0u64) != 0u64
+        native_vol_ok: kv_u64(m, "native_ok", 0u64) != 0u64
+        active_label: kv_str(m, "label", "Ready")
+    }
+}

@@ -1,0 +1,236 @@
+namespace stress_suite
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, HwNative } {
+        let state = init_app_state()
+        let runner = ui.app.Runner.open<ui.app.Main, Msg>()
+        defer runner.close()
+        defer wait_stop_stress_job()
+        defer cleanup_diagnostics()
+
+        while runner.next(
+            mut state,
+            |s, mut sh| {
+                sh.window_with(
+                    ui.app.MAIN,
+                    "Blood Hardware Stress & Thermal Suite",
+                    ui.app.WindowSpec {
+                        kind: .Standard {
+                            initial_size: ui.Size { w: 1260.0, h: 840.0 }
+                            min: .Some(ui.Size { w: 980.0, h: 640.0 })
+                            toolbar: .Unified { sidebar_w: 212.0 }
+                        }
+                    },
+                )
+                sh.on_change(|info| Msg.WindowChanged { w: info.w, h: info.h })
+                let fast = s.active_tab == 3u64 || s.diag.dp_overlay
+                let tick_ms: i64 = if fast { 50 } else { 500 }
+                sh.every("telemetry_tick", std.time.millis(tick_ms), Msg.Tick)
+                sh.on_close(Msg.Quit)
+            },
+            |_win, s, mut v| {
+                draw_app(s, mut v)
+            },
+            |mut s, move msg, mut cmds| {
+                match move msg {
+                    Msg.Tick => {
+                        let dt = if s.active_tab == 3u64 || s.diag.dp_overlay { 0.05 } else { 0.5 }
+                        handle_tick(mut s, dt)
+                    }
+                    Msg.SelectTab { idx } => {
+                        if s.active_tab == 3u64 && idx != 3u64 {
+                            stop_refresh_probe()
+                            s.diag.rf_poll.running = false
+                            stop_mic_monitor()
+                            s.diag.mic_poll.running = false
+                            stop_speaker_test()
+                            s.diag.spk_poll.playing = false
+                        }
+                        s.active_tab = idx
+                    }
+                    Msg.SelectSensorFilter { idx } => s.sensor_filter = idx
+                    Msg.StartSuite { preset } => begin_suite(mut s, preset)
+                    Msg.StopSuite => stop_suite(mut s)
+                    Msg.SetBatteryMode { mode } => set_battery_mode(mut s, mode)
+                    Msg.SetBatteryInterval { sec } => set_battery_interval(mut s, sec)
+                    Msg.StartBatteryTest => start_battery_test(mut s)
+                    Msg.StopBatteryTest => stop_battery_test(mut s, "Stopped by user")
+                    Msg.ClearBatteryTest => clear_battery_test(mut s)
+                    Msg.SelectDiagSubTab { idx } => {
+                        if s.diag.sub_tab == 1u64 && idx != 1u64 {
+                            stop_refresh_probe()
+                            s.diag.rf_poll.running = false
+                        }
+                        if s.diag.sub_tab == 5u64 && idx != 5u64 {
+                            stop_mic_monitor()
+                            s.diag.mic_poll.running = false
+                        }
+                        if s.diag.sub_tab == 6u64 && idx != 6u64 {
+                            stop_speaker_test()
+                            s.diag.spk_poll.playing = false
+                        }
+                        s.diag.sub_tab = idx
+                    }
+                    Msg.DpSelectPattern { idx } => s.diag.dp_pattern = idx % 10u64
+                    Msg.DpNextPattern => s.diag.dp_pattern = (s.diag.dp_pattern + 1u64) % 10u64
+                    Msg.DpPrevPattern => s.diag.dp_pattern = (s.diag.dp_pattern + 9u64) % 10u64
+                    Msg.DpToggleOverlay => {
+                        s.diag.dp_overlay = !s.diag.dp_overlay
+                        s.diag.dp_show_hud = true
+                        s.diag.dp_cycle_acc = 0.0
+                    }
+                    Msg.DpToggleHud => s.diag.dp_show_hud = !s.diag.dp_show_hud
+                    Msg.DpToggleAutoCycle => {
+                        s.diag.dp_auto_cycle = !s.diag.dp_auto_cycle
+                        s.diag.dp_cycle_acc = 0.0
+                    }
+                    Msg.DpSetVerdict { pass } => {
+                        s.diag.dp_verdict = if pass { "PASS (0 Defects)" } else { "Defect Found" }
+                    }
+                    Msg.ToggleFullscreen => {
+                        s.titlebar_configured = false
+                        cmds.fullscreen()
+                    }
+                    Msg.WindowChanged { w, h } => {
+                        if w > 100.0 && h > 100.0 {
+                            if s.win_w != w || s.win_h != h {
+                                s.win_w = w
+                                s.win_h = h
+                                s.titlebar_configured = false
+                            }
+                        }
+                    }
+                    Msg.WinMinimize => s.pending_win_min = true
+                    Msg.WinMaxRestore => s.pending_win_max = true
+                    Msg.RfStartProbe => {
+                        let _ = start_refresh_probe()
+                        s.diag.rf_poll.running = true
+                    }
+                    Msg.RfStopProbe => {
+                        stop_refresh_probe()
+                        s.diag.rf_poll.running = false
+                    }
+                    Msg.RfSetSpeed { mult } => s.diag.rf_speed_mult = mult.to_f32()
+                    Msg.CamStart => {
+                        let _ = start_camera_preview(s.diag.cam_mirror)
+                        s.diag.cam_poll.running = true
+                        s.diag.cam_poll.status = "Opening camera..."
+                    }
+                    Msg.CamStop => {
+                        stop_camera_preview()
+                        s.diag.cam_poll.running = false
+                        s.diag.cam_poll.status = "Camera stopped."
+                    }
+                    Msg.CamToggleMirror => {
+                        s.diag.cam_mirror = !s.diag.cam_mirror
+                        set_camera_mirror(s.diag.cam_mirror)
+                    }
+                    Msg.CamReprobe => {
+                        let (cnt, name) = probe_camera_device()
+                        s.diag.cam_poll.device_count = cnt
+                        s.diag.cam_poll.device_name = name
+                        s.diag.cam_poll.status = if cnt > 0u64 { "Ready — press Start Camera Preview" } else { "No webcam detected" }
+                    }
+                    Msg.KbReset => reset_keyboard_test(mut s.diag)
+                    Msg.TpReset => reset_touchpad_test(mut s.diag)
+                    Msg.TpMove { x, y, w, h } => handle_tp_move(mut s.diag, x, y, w, h)
+                    Msg.TpDown { btn, x, y, w, h } => handle_tp_down(mut s.diag, btn, x, y, w, h)
+                    Msg.TpUp { btn } => handle_tp_up(mut s.diag, btn)
+                    Msg.TpWheel { dx, dy } => handle_tp_wheel(mut s.diag, dx, dy)
+                    Msg.TpLeave => handle_tp_leave(mut s.diag)
+                    Msg.MicStart => {
+                        let _ = start_mic_monitor()
+                        s.diag.mic_poll.running = true
+                        s.diag.mic_poll.status = "Opening microphone..."
+                    }
+                    Msg.MicStop => {
+                        stop_mic_monitor()
+                        s.diag.mic_poll.running = false
+                        s.diag.mic_poll.recording = false
+                        s.diag.mic_poll.playing = false
+                        s.diag.mic_poll.status = "Microphone stopped."
+                    }
+                    Msg.MicRecord => {
+                        let _ = start_mic_record()
+                        s.diag.mic_poll.running = true
+                        s.diag.mic_poll.recording = true
+                        s.diag.mic_poll.status = "Recording 4.0s clip — speak now..."
+                    }
+                    Msg.MicPlayback => {
+                        let _ = start_mic_playback()
+                        s.diag.mic_poll.playing = true
+                        s.diag.mic_poll.status = "Playing recorded microphone clip..."
+                    }
+                    Msg.MicReprobe => {
+                        let (cnt, name) = probe_mic_device()
+                        s.diag.mic_poll.device_count = cnt
+                        s.diag.mic_poll.device_name = name
+                    }
+                    Msg.SpkPlay { mode } => {
+                        let _ = play_speaker_test(mode, s.diag.spk_freq_hz)
+                        s.diag.spk_poll.playing = true
+                    }
+                    Msg.SpkStop => {
+                        stop_speaker_test()
+                        s.diag.spk_poll.playing = false
+                        s.diag.spk_poll.left_lvl = 0.0
+                        s.diag.spk_poll.right_lvl = 0.0
+                        s.diag.spk_poll.active_label = "Stopped"
+                    }
+                    Msg.SpkSetFreq { hz } => s.diag.spk_freq_hz = hz
+                    Msg.SpkNativeVolStep { delta } => {
+                        let next = std.num.clamp<i32>(s.diag.spk_poll.native_vol_pct + delta, 0, 100)
+                        let _ = set_native_speaker_volume(next, -1)
+                        s.diag.spk_poll = poll_spk_status()
+                    }
+                    Msg.SpkNativeToggleMute => {
+                        let _ = set_native_speaker_volume(-1, 2)
+                        s.diag.spk_poll = poll_spk_status()
+                    }
+                    Msg.RetryHwinfo => {
+                        s.hwinfo_launch = ensure_hwinfo_started(true)
+                        s.hwinfo_warn_dismissed = false
+                        s.latest = poll_telemetry_sample(s.suite_elapsed_sec, "Idle")
+                        if s.latest.hwinfo_ok {
+                            s.hwinfo_launch.status = .Connected
+                        }
+                    }
+                    Msg.DismissHwinfoWarn => s.hwinfo_warn_dismissed = true
+                    Msg.ExportReport => export_and_open_report(mut s)
+                    Msg.OpenLastReport => {
+                        if !s.last_report_path.is_empty() {
+                            let _ = open_path_in_shell(s.last_report_path)
+                        }
+                    }
+                    Msg.ClearHistory => reset_session_stats(mut s)
+                    Msg.Quit => {
+                        stop_suite(mut s)
+                        stop_battery_test(mut s, "Window closed")
+                        cleanup_diagnostics()
+                        cmds.quit()
+                    }
+                }
+            },
+        ) {
+            let host = runner.window_handle(ui.app.MAIN)
+            if host != 0u64 {
+                if !state.titlebar_configured {
+                    let _ = configure_custom_titlebar(host, 40.0, state.win_w, 386.0)
+                    state.titlebar_configured = true
+                }
+                if state.pending_win_min {
+                    state.pending_win_min = false
+                    minimize_window(host)
+                }
+                if state.pending_win_max {
+                    state.pending_win_max = false
+                    max_restore_window(host)
+                }
+                let (is_max, is_fs) = query_window_state(host)
+                state.win_maximized = is_max
+                state.win_fullscreen = is_fs
+            }
+        }
+        0u8
+    }
+}

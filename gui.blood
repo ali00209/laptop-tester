@@ -1,0 +1,915 @@
+namespace stress_suite
+
+pub struct KpiSpec {
+    pub label: str
+    pub value: str
+    pub detail: str
+    pub accent: ui.Color
+}
+
+pub fn draw_kpi_card(mut v: ui.View<Msg>, key: str, spec: KpiSpec) {
+    let card_st = v.style(ui.Style {
+        bg: .Some(p_surface())
+        border: .Some(p_border())
+        border_w: 1.0
+        radius: 0.0
+        pad: ui.Insets.xy(14.0, 12.0)
+        opacity: 1.0
+    })
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: card_st }) { mut v =>
+        let bar_st = v.style(ui.Style { bg: .Some(spec.accent), radius: 0.0, opacity: 1.0 })
+        v.rect("bar", ui.Box { w: .Fill, h: .Fixed { pt: 3.0 }, style: bar_st })
+        let lbl_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), color: .Some(p_muted()), opacity: 1.0 })
+        let val_st = v.style(ui.Style { font: ui.Font.sized(21.0, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
+        let det_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(p_muted()), opacity: 1.0 })
+        v.text("lbl", spec.label, lbl_st)
+        v.text("val", spec.value, val_st)
+        v.text("det", spec.detail, det_st)
+    }
+}
+
+pub fn draw_legend_chip(mut v: ui.View<Msg>, key: str, label: str, col: ui.Color) {
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        let sw_st = v.style(ui.Style { bg: .Some(col), radius: 0.0, opacity: 1.0 })
+        v.rect("sw", ui.Box { w: .Fixed { pt: 10.0 }, h: .Fixed { pt: 10.0 }, style: sw_st })
+        let tx_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(p_muted()), opacity: 1.0 })
+        v.text("tx", label, tx_st)
+    }
+}
+
+priv fn draw_kv_row(mut v: ui.View<Msg>, key: str, k: str, val: str) {
+    v.row(key, ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+        let k_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(p_muted()), opacity: 1.0 })
+        let v_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(p_text()), opacity: 1.0 })
+        v.text("k", k, k_st)
+        v.text("v", val, v_st)
+    }
+}
+
+priv fn draw_hwinfo_warning_banner(s: AppState, mut v: ui.View<Msg>) {
+    if s.latest.hwinfo_ok || (s.hwinfo_launch.status is .Connected) || s.hwinfo_warn_dismissed {
+        return
+    }
+    let is_missing = s.hwinfo_launch.status is .NotFound
+    let bg = if is_missing { p_red_bg() } else { p_amber_bg() }
+    let border = if is_missing { p_red() } else { p_amber() }
+    let fg = if is_missing { p_red_fg() } else { p_amber_fg() }
+    let title = if is_missing {
+        "HWiNFO64 NOT FOUND / NOT INSTALLED"
+    } else {
+        "HWiNFO64 SHARED MEMORY (SM2) NOT ACTIVE"
+    }
+
+    let box_st = v.style(ui.Style {
+        bg: .Some(bg)
+        border: .Some(border)
+        border_w: 1.0
+        radius: 0.0
+        opacity: 1.0
+    })
+    v.row("hw_warn", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: box_st }) { mut v =>
+        let bar_st = v.style(ui.Style { bg: .Some(border), radius: 0.0, opacity: 1.0 })
+        v.rect("bar", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fill, style: bar_st })
+        let pad_st = v.style(ui.Style { pad: ui.Insets.xy(12.0, 9.0), radius: 0.0, opacity: 1.0 })
+        v.row("inner", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 12.0, style: pad_st }) { mut v =>
+            v.col("txt", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                let t_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(fg), opacity: 1.0 })
+                let m_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(p_text()), opacity: 1.0 })
+                v.text("t", title, t_st)
+                v.text("m", s.hwinfo_launch.message, m_st)
+            }
+            v.row("btns", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                sharp_button(mut v, "hw_retry", if is_missing { "Re-Check HWiNFO64" } else { "Launch / Retry" }, SharpBtnSpec { kind: .Primary, state: .Enabled, size: .Sm }, Msg.RetryHwinfo)
+                sharp_button(mut v, "hw_dim", "Dismiss", SharpBtnSpec { kind: .Secondary, state: .Enabled, size: .Sm }, Msg.DismissHwinfoWarn)
+            }
+        }
+    }
+}
+
+priv fn draw_win_ctrl_btn(mut v: ui.View<Msg>, key: str, glyph: str, danger: bool, move msg: Msg) {
+    let (bg, hover, pressed, fg) = if danger {
+        (p_red_btn(), p_red_hover(), p_red_pressed(), p_white())
+    } else {
+        (p_surface(), p_surface_hover(), p_surface_pressed(), p_text())
+    }
+    let st = v.style(ui.Style {
+        font: ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, .Center)
+        bg: .Some(bg)
+        hover_bg: .Some(hover)
+        pressed_bg: .Some(pressed)
+        color: .Some(fg)
+        border: .Some(p_border())
+        border_w: 1.0
+        radius: 0.0
+        pad: ui.Insets.all(0.0)
+        opacity: 1.0
+    })
+    v.button_box(key, glyph, .Fixed { pt: 46.0 }, .Fixed { pt: 40.0 }, st, move msg)
+}
+
+priv fn draw_custom_titlebar(s: AppState, mut v: ui.View<Msg>) {
+    let tb_st = v.style(ui.Style {
+        bg: .Some(p_surface())
+        radius: 0.0
+        pad: ui.Insets.all(0.0)
+        opacity: 1.0
+    })
+    v.row("custom_titlebar", ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, justify: .SpaceBetween, align: .Center, gap: 0.0, style: tb_st }) { mut v =>
+        // Left side: draggable HTCAPTION area
+        let drag_st = v.style(ui.Style { pad: ui.Insets { top: 0.0, right: 8.0, bottom: 0.0, left: 12.0 }, radius: 0.0, opacity: 1.0 })
+        v.row("tb_drag", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 10.0, style: drag_st }) { mut v =>
+            let acc_st = v.style(ui.Style { bg: .Some(p_accent()), radius: 0.0, opacity: 1.0 })
+            v.rect("tb_acc", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fixed { pt: 20.0 }, style: acc_st })
+            let t_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
+            v.text("tb_title", "Blood Hardware Stress & Diagnostic Suite", t_st)
+            let sub_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(p_muted()), opacity: 1.0 })
+            let sub_txt = if s.running {
+                "[RUNNING] ${s.status_line}"
+            } else {
+                "${s.specs.model}  |  ${s.specs.cores}C/${s.specs.threads}T  |  ${fmt_f64_1(s.specs.ram_gb)} GB RAM"
+            }
+            v.text("tb_sub", sub_txt, sub_st)
+        }
+
+        // Right side: fixed-width HTCLIENT action buttons (386pt) + native-aligned window controls (138pt)
+        v.row("tb_right", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 0.0 }) { mut v =>
+            let act_st = v.style(ui.Style { pad: ui.Insets { top: 0.0, right: 10.0, bottom: 0.0, left: 0.0 }, radius: 0.0, opacity: 1.0 })
+            v.row("tb_acts", ui.Box { w: .Fixed { pt: 386.0 }, h: .Fill, align: .Center, justify: .End, gap: 6.0, style: act_st }) { mut v =>
+                let busy = s.running || s.bat_test.running
+                let run_state: SharpBtnState = if busy { .Disabled } else { .Enabled }
+                let stop_state: SharpBtnState = if s.running { .Enabled } else { .Disabled }
+                sharp_button(mut v, "run_full", "Run Full Suite", SharpBtnSpec { kind: .Primary, state: run_state, size: .Sm, fixed_w: 108.0 }, Msg.StartSuite { preset: .FullSuite })
+                sharp_button(mut v, "run_quick", "Quick Suite", SharpBtnSpec { kind: .Secondary, state: run_state, size: .Sm, fixed_w: 88.0 }, Msg.StartSuite { preset: .QuickSuite })
+                sharp_button(mut v, "stop", "Stop", SharpBtnSpec { kind: .Danger, state: stop_state, size: .Sm, fixed_w: 58.0 }, Msg.StopSuite)
+                sharp_button(mut v, "export", "Export HTML", SharpBtnSpec { kind: .Secondary, state: .Enabled, size: .Sm, fixed_w: 94.0 }, Msg.ExportReport)
+            }
+            v.row("tb_win", ui.Box { w: .Fixed { pt: 138.0 }, h: .Fill, align: .Center, gap: 0.0 }) { mut v =>
+                draw_win_ctrl_btn(mut v, "w_min", "−", false, Msg.WinMinimize)
+                draw_win_ctrl_btn(mut v, "w_max", if s.win_maximized { "▣" } else { "□" }, false, Msg.WinMaxRestore)
+                draw_win_ctrl_btn(mut v, "w_cls", "×", true, Msg.Quit)
+            }
+        }
+    }
+    sharp_divider_h(mut v, "tb_div")
+}
+
+priv fn draw_running_strip(s: AppState, mut v: ui.View<Msg>) {
+    if !s.running || s.total_plan_sec <= 0.0 { return }
+    let strip_st = v.style(ui.Style {
+        bg: .Some(p_surface())
+        border: .Some(p_border())
+        border_w: 1.0
+        radius: 0.0
+        pad: ui.Insets.xy(12.0, 8.0)
+        opacity: 1.0
+    })
+    v.col("run_strip", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: strip_st }) { mut v =>
+        v.row("rs_top", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+            let st_txt = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(p_text()), opacity: 1.0 })
+            v.text("status", "[RUNNING] ${s.status_line}", st_txt)
+            let pct = std.num.clamp<f64>((s.suite_elapsed_sec / s.total_plan_sec) * 100.0, 0.0, 100.0)
+            let step_str = "Phase ${s.phase_idx + 1u64}/${s.plan.len()}  |  ${fmt_f64_0(s.suite_elapsed_sec)}s / ${fmt_f64_0(s.total_plan_sec)}s (${fmt_f64_0(pct)}%)"
+            let prog_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(p_sky()), opacity: 1.0 })
+            v.text("prog_lbl", step_str, prog_st)
+        }
+        let frac = (s.suite_elapsed_sec / s.total_plan_sec).to_f32()
+        sharp_progress_bar(mut v, "pbar", frac, p_accent())
+    }
+}
+
+priv fn draw_dashboard_tab(s: AppState, mut v: ui.View<Msg>) {
+    let kpi_cols: [ui.GridTrack; 3] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }]
+    v.grid("kpis", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, kpi_cols) { mut v =>
+        let cpu_t_lbl = if s.latest.cpu_temp_is_acpi { "THERMAL ZONE (ACPI)" } else { "CPU PACKAGE TEMP" }
+        let cpu_t_val = if s.latest.has_cpu_temp { "${fmt_f64_1(s.latest.cpu_temp)} C" } else { "N/A" }
+        let cpu_t_det = if s.stat_cpu_temp.count > 0u64 {
+            "Peak ${fmt_f64_1(s.stat_cpu_temp.max)} C  |  Avg ${fmt_f64_1(s.stat_cpu_temp.avg)} C"
+        } else {
+            "Waiting for thermal reading"
+        }
+        let cpu_col = if s.latest.cpu_temp >= 92.0 { p_red() } else if s.latest.cpu_temp >= 78.0 { p_amber() } else { p_green() }
+        draw_kpi_card(mut v, "k_cput", KpiSpec { label: cpu_t_lbl, value: cpu_t_val, detail: cpu_t_det, accent: cpu_col })
+
+        let gpu_t_val = if s.latest.has_gpu_temp { "${fmt_f64_1(s.latest.gpu_temp)} C" } else { "${fmt_f64_1(s.latest.gpu_usage)}%" }
+        let gpu_t_det = if s.stat_gpu_temp.count > 0u64 {
+            "Peak ${fmt_f64_1(s.stat_gpu_temp.max)} C  |  Load ${fmt_f64_1(s.latest.gpu_usage)}%"
+        } else {
+            s.specs.gpu.clone()
+        }
+        draw_kpi_card(mut v, "k_gput", KpiSpec { label: "GPU CORE / LOAD", value: gpu_t_val, detail: gpu_t_det, accent: p_purple() })
+
+        let ssd_val = if s.latest.has_ssd_temp { "${fmt_f64_1(s.latest.ssd_temp)} C" } else { "${fmt_f64_0(s.latest.disk_activity)}%" }
+        let ssd_det = if s.stat_ssd_temp.count > 0u64 {
+            "Peak ${fmt_f64_1(s.stat_ssd_temp.max)} C  |  R ${fmt_f64_1(s.latest.disk_read_mbs)} / W ${fmt_f64_1(s.latest.disk_write_mbs)} MB/s"
+        } else {
+            "R ${fmt_f64_1(s.latest.disk_read_mbs)} / W ${fmt_f64_1(s.latest.disk_write_mbs)} MB/s"
+        }
+        draw_kpi_card(mut v, "k_ssd", KpiSpec { label: "STORAGE TEMP / I/O", value: ssd_val, detail: ssd_det, accent: p_green() })
+
+        let fan_val = if s.latest.has_fan { "${fmt_f64_0(s.latest.fan_rpm)} ${s.latest.fan_unit}" } else { "N/A" }
+        let fan_det = if s.stat_fan_rpm.count > 0u64 {
+            "Peak ${fmt_f64_0(s.stat_fan_rpm.max)} ${s.latest.fan_unit}  |  Avg ${fmt_f64_0(s.stat_fan_rpm.avg)} ${s.latest.fan_unit}"
+        } else {
+            "Needs HWiNFO64 SM2 or NVML GPU"
+        }
+        draw_kpi_card(mut v, "k_fan", KpiSpec { label: "SYSTEM FAN SPEED", value: fan_val, detail: fan_det, accent: p_sky() })
+
+        let pwr_val = if s.latest.cpu_power_w > 0.0 { "${fmt_f64_1(s.latest.cpu_power_w)} W" } else { "${fmt_f64_1(s.latest.cpu_usage)}%" }
+        let pwr_det = if s.stat_cpu_pwr.count > 0u64 {
+            "Peak ${fmt_f64_1(s.stat_cpu_pwr.max)} W  |  CPU ${fmt_f64_1(s.latest.cpu_usage)}%"
+        } else if s.latest.cpu_clock_mhz > 0.0 {
+            "Clock ${fmt_f64_0(s.latest.cpu_clock_mhz)} MHz  |  Peak ${fmt_f64_1(s.stat_cpu_use.max)}%"
+        } else {
+            "CPU Usage (Peak ${fmt_f64_1(s.stat_cpu_use.max)}%)"
+        }
+        draw_kpi_card(mut v, "k_pwr", KpiSpec { label: "CPU POWER / USAGE", value: pwr_val, detail: pwr_det, accent: p_pink() })
+
+        let mem_val = if s.has_mem_res { "${fmt_f64_2(s.last_mem.bandwidth_gbs)} GB/s" } else { "${fmt_f64_0(s.latest.ram_load)}%" }
+        let mem_det = if s.has_mem_res {
+            "${fmt_f64_2(s.last_mem.allocated_gb)} GB tested  |  ${s.last_mem.integrity_errors} errors"
+        } else {
+            "Physical RAM Load (${fmt_f64_1(s.specs.ram_gb)} GB total)"
+        }
+        draw_kpi_card(mut v, "k_mem", KpiSpec { label: "MEMORY BANDWIDTH / LOAD", value: mem_val, detail: mem_det, accent: p_cyan() })
+    }
+
+    // Individual workload launcher bar
+    let bar_st = v.style(ui.Style {
+        bg: .Some(p_surface())
+        border: .Some(p_border())
+        border_w: 1.0
+        radius: 0.0
+        pad: ui.Insets.xy(14.0, 10.0)
+        opacity: 1.0
+    })
+    v.row("quick_bar", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, justify: .SpaceBetween, style: bar_st }) { mut v =>
+        let qlbl_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD), color: .Some(p_muted()), opacity: 1.0 })
+        v.text("qlbl", "INDIVIDUAL STRESS WORKLOADS:", qlbl_st)
+        v.row("qbtns", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            let st_b: SharpBtnState = if s.running || s.bat_test.running { .Disabled } else { .Enabled }
+            let spec = SharpBtnSpec { kind: .Secondary, state: st_b, size: .Sm }
+            sharp_button(mut v, "b_cpu", "CPU (20s)", spec, Msg.StartSuite { preset: .CpuOnly })
+            sharp_button(mut v, "b_mem", "Memory (20s)", spec, Msg.StartSuite { preset: .MemOnly })
+            sharp_button(mut v, "b_disk", "Disk NVMe (20s)", spec, Msg.StartSuite { preset: .DiskOnly })
+            sharp_button(mut v, "b_gpu", "GPU D3D11 (20s)", spec, Msg.StartSuite { preset: .GpuOnly })
+            sharp_button(mut v, "b_comb", "Combined (25s)", spec, Msg.StartSuite { preset: .CombinedOnly })
+        }
+    }
+
+    // Live GPU Charts (2 columns)
+    let chart_cols: [ui.GridTrack; 2] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }]
+    v.grid("charts", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, chart_cols) { mut v =>
+        let card_st = sharp_card_style(mut v)
+        v.col("ch_temp_card", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: card_st }) { mut v =>
+            let h_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
+            v.text("h", "Live Temperatures (25 C - 108 C, Dashed = 100 C TjMAX)", h_st)
+            v.row("leg", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
+                draw_legend_chip(mut v, "l1", "CPU (${fmt_f64_1(s.latest.cpu_temp)} C)", p_red())
+                draw_legend_chip(mut v, "l2", "GPU (${fmt_f64_1(s.latest.gpu_temp)} C)", p_purple())
+                draw_legend_chip(mut v, "l3", "SSD (${fmt_f64_1(s.latest.ssd_temp)} C)", p_green())
+            }
+            let cv_st = v.style(ui.Style { bg: .Some(p_bg()), border: .Some(p_border()), border_w: 1.0, radius: 0.0, opacity: 1.0 })
+            v.canvas_static_styled("cv_temp", ui.Size { w: 460.0, h: 190.0 }, cv_st) { mut c =>
+                paint_temp_chart(mut c, s.cpu_temps.view_of(), s.gpu_temps.view_of(), s.ssd_temps.view_of())
+            }
+        }
+
+        v.col("ch_util_card", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: card_st }) { mut v =>
+            let h_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
+            v.text("h", "Live Utilization (0-100%) & CPU Power (0-80 W)", h_st)
+            v.row("leg", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
+                draw_legend_chip(mut v, "l1", "CPU (${fmt_f64_0(s.latest.cpu_usage)}%)", p_sky())
+                draw_legend_chip(mut v, "l2", "GPU (${fmt_f64_0(s.latest.gpu_usage)}%)", p_purple())
+                draw_legend_chip(mut v, "l3", "RAM (${fmt_f64_0(s.latest.ram_load)}%)", p_cyan())
+                draw_legend_chip(mut v, "l4", "Power (${fmt_f64_1(s.latest.cpu_power_w)} W)", p_pink())
+            }
+            let cv_st = v.style(ui.Style { bg: .Some(p_bg()), border: .Some(p_border()), border_w: 1.0, radius: 0.0, opacity: 1.0 })
+            v.canvas_static_styled("cv_util", ui.Size { w: 460.0, h: 190.0 }, cv_st) { mut c =>
+                paint_util_power_chart(mut c, s.cpu_uses.view_of(), s.gpu_uses.view_of(), s.ram_uses.view_of(), s.pwr_ws.view_of())
+            }
+        }
+    }
+
+    // Fan chart card
+    let fan_card_st = sharp_card_style(mut v)
+    v.col("ch_fan_card", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: fan_card_st }) { mut v =>
+        v.row("fh", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+            let h_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
+            let sub_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(p_sky()), opacity: 1.0 })
+            v.text("h", "Live System Fan Curve (RPM)", h_st)
+            v.text("v", "Current: ${fmt_f64_0(s.latest.fan_rpm)} RPM  |  Peak: ${fmt_f64_0(s.stat_fan_rpm.max)} RPM", sub_st)
+        }
+        let cv_st = v.style(ui.Style { bg: .Some(p_bg()), border: .Some(p_border()), border_w: 1.0, radius: 0.0, opacity: 1.0 })
+        v.canvas_static_styled("cv_fan", ui.Size { w: 940.0, h: 115.0 }, cv_st) { mut c =>
+            paint_fan_chart(mut c, s.fan_rpms.view_of())
+        }
+    }
+}
+
+priv fn draw_benchmarks_tab(s: AppState, mut v: ui.View<Msg>) {
+    let card_st = sharp_card_style(mut v)
+    let cols: [ui.GridTrack; 2] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }]
+    v.grid("bench_grid", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, cols) { mut v =>
+        v.col("bc_cpu", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: card_st }) { mut v =>
+            v.row("h", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                let t_st = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
+                v.text("t", "CPU Stress (All-Core FP64)", t_st)
+                sharp_badge(mut v, "b", "${s.specs.threads} THREADS", .Info)
+            }
+            let m_st = v.style(ui.Style { font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD), color: .Some(p_sky()), opacity: 1.0 })
+            v.text("m", if s.has_cpu_res { "${fmt_f64_1(s.last_cpu_mflops)} MFLOPS" } else { "Not run yet" }, m_st)
+            draw_kv_row(mut v, "r1", "Peak CPU Usage", "${fmt_f64_1(s.stat_cpu_use.max)}%")
+            draw_kv_row(mut v, "r2", "Peak CPU Package Temp", if s.stat_cpu_temp.count > 0u64 { "${fmt_f64_1(s.stat_cpu_temp.max)} C" } else { "N/A" })
+            draw_kv_row(mut v, "r3", "Peak CPU Power", if s.stat_cpu_pwr.count > 0u64 { "${fmt_f64_1(s.stat_cpu_pwr.max)} W" } else { "N/A" })
+        }
+
+        v.col("bc_mem", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: card_st }) { mut v =>
+            v.row("h", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                let t_st = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
+                v.text("t", "Memory Bandwidth & Integrity", t_st)
+                let btone: SharpTone = if !s.has_mem_res { .Neutral } else if s.last_mem.integrity_errors == 0 { .Ok } else { .Danger }
+                sharp_badge(mut v, "b", if !s.has_mem_res { "PENDING" } else { "${s.last_mem.integrity_errors} ERRORS" }, btone)
+            }
+            let m_st = v.style(ui.Style { font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD), color: .Some(p_cyan()), opacity: 1.0 })
+            v.text("m", if s.has_mem_res { "${fmt_f64_2(s.last_mem.bandwidth_gbs)} GB/s" } else { "Not run yet" }, m_st)
+            draw_kv_row(mut v, "r1", "Allocated Buffer", if s.has_mem_res { "${fmt_f64_2(s.last_mem.allocated_gb)} GB" } else { "-" })
+            let verified_gb = s.last_mem.total_bytes.to_f64() / 1000000000.0
+            draw_kv_row(mut v, "r2", "Total Data Verified", if s.has_mem_res { "${fmt_f64_1(verified_gb)} GB" } else { "-" })
+            draw_kv_row(mut v, "r3", "Integrity Errors", if s.has_mem_res { "${s.last_mem.integrity_errors}" } else { "-" })
+        }
+
+        v.col("bc_disk", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: card_st }) { mut v =>
+            v.row("h", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                let t_st = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
+                v.text("t", "Disk Stress (Seq + Random 4K)", t_st)
+                sharp_badge(mut v, "b", "WRITE-THROUGH", .Info)
+            }
+            let m_st = v.style(ui.Style { font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD), color: .Some(p_amber()), opacity: 1.0 })
+            v.text("m", if s.has_disk_res { "${fmt_f64_1(s.last_disk.seq_write_mbs)} MB/s Write" } else { "Not run yet" }, m_st)
+            draw_kv_row(mut v, "r1", "Sequential Read", if s.has_disk_res { "${fmt_f64_1(s.last_disk.seq_read_mbs)} MB/s" } else { "-" })
+            draw_kv_row(mut v, "r2", "Random 4K Mixed (70R/30W)", if s.has_disk_res { "${fmt_u64_commas(s.last_disk.random_4k_iops.to_u64())} IOPS" } else { "-" })
+            draw_kv_row(mut v, "r3", "Total Transferred", if s.has_disk_res { "${fmt_f64_2(s.last_disk.total_gb)} GB" } else { "-" })
+        }
+
+        v.col("bc_gpu", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: card_st }) { mut v =>
+            v.row("h", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                let t_st = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
+                v.text("t", "GPU Compute (Direct3D 11 CS 5.0)", t_st)
+                let btone: SharpTone = if !s.has_gpu_res { .Neutral } else if s.last_gpu.used_d3d11 { .Ok } else { .Danger }
+                sharp_badge(mut v, "b", if !s.has_gpu_res { "PENDING" } else if s.last_gpu.used_d3d11 { "D3D11 OK" } else { "FAILED" }, btone)
+            }
+            let m_st = v.style(ui.Style { font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD), color: .Some(p_purple()), opacity: 1.0 })
+            v.text("m", if s.has_gpu_res { "${fmt_f64_1(s.last_gpu.estimated_gflops)} GFLOPS" } else { "Not run yet" }, m_st)
+            draw_kv_row(mut v, "r1", "Total Dispatches", if s.has_gpu_res { "${fmt_u64_commas(s.last_gpu.total_dispatches.to_u64())} (${fmt_f64_1(s.last_gpu.dispatches_per_sec)}/s)" } else { "-" })
+            draw_kv_row(mut v, "r2", "D3D11 Status", if s.has_gpu_res { s.last_gpu.status_msg } else { "-" })
+            draw_kv_row(mut v, "r3", "Peak GPU Temp", if s.stat_gpu_temp.count > 0u64 { "${fmt_f64_1(s.stat_gpu_temp.max)} C" } else { "N/A" })
+        }
+    }
+
+    v.col("bc_comb", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: card_st }) { mut v =>
+        v.row("h", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+            let t_st = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
+            v.text("t", "Combined Burn-In (CPU + Memory + Disk + GPU Simultaneously)", t_st)
+            sharp_badge(mut v, "b", if s.has_combined_res { "COMPLETED" } else { "PENDING" }, if s.has_combined_res { .Ok } else { .Neutral })
+        }
+        if s.has_combined_res {
+            let m_st = v.style(ui.Style { font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD), color: .Some(p_pink()), opacity: 1.0 })
+            v.text("m", "${fmt_f64_1(s.last_combined.cpu_mflops)} MFLOPS CPU  |  ${fmt_f64_1(s.last_combined.gpu.estimated_gflops)} GFLOPS GPU", m_st)
+            draw_kv_row(mut v, "r1", "Combined RAM Bandwidth", "${fmt_f64_2(s.last_combined.mem.bandwidth_gbs)} GB/s (${s.last_combined.mem.integrity_errors} errors)")
+            draw_kv_row(mut v, "r2", "Combined Disk Throughput", "${fmt_f64_1(s.last_combined.disk.seq_write_mbs)} MB/s Write  |  ${fmt_u64_commas(s.last_combined.disk.random_4k_iops.to_u64())} 4K IOPS")
+        } else {
+            let hint_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(p_muted()), opacity: 1.0 })
+            v.text("hint", "Run Full Suite, Quick Suite, or Combined Burn-In to measure simultaneous thermal and power limits.", hint_st)
+        }
+    }
+}
+
+priv fn draw_battery_test_tab(s: AppState, mut v: ui.View<Msg>) {
+    let bt = s.bat_test
+    let bl = s.battery_live
+    let card_st = sharp_card_style(mut v)
+
+    v.col("bt_ctrl", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: card_st }) { mut v =>
+        v.row("bt_top", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 12.0 }) { mut v =>
+            v.col("bt_head", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                let h_st = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
+                let sub_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(p_muted()), opacity: 1.0 })
+                v.text("h", "Battery Charging & Discharging Test", h_st)
+                v.text("sub", bt.status_msg, sub_st)
+            }
+            v.row("bt_btns", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                let can_start = !s.running && !bt.running && bl.present
+                sharp_button(mut v, "bt_start", "Start Battery Test", SharpBtnSpec { kind: .Primary, state: if can_start { .Enabled } else { .Disabled }, size: .Md }, Msg.StartBatteryTest)
+                sharp_button(mut v, "bt_stop", "Stop Test", SharpBtnSpec { kind: .Danger, state: if bt.running { .Enabled } else { .Disabled }, size: .Md }, Msg.StopBatteryTest)
+                sharp_button(mut v, "bt_clear", "Clear Log", SharpBtnSpec { kind: .Secondary, state: if bt.running || bt.points.len() == 0u64 { .Disabled } else { .Enabled }, size: .Md }, Msg.ClearBatteryTest)
+            }
+        }
+
+        v.row("bt_opts", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 12.0 }) { mut v =>
+            v.row("mode_row", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                let ml_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD), color: .Some(p_muted()), opacity: 1.0 })
+                v.text("ml", "MODE:", ml_st)
+                let mode_idx: u64 = match bt.mode {
+                    BatteryTestMode.Charging => 0u64
+                    BatteryTestMode.DischargingIdle => 1u64
+                    BatteryTestMode.DischargingLoad => 2u64
+                }
+                let mode_labels: [str; 3] = ["Charging", "Discharging (Idle)", "Discharging (CPU Load)"]
+                sharp_tabs(mut v, "bt_mode", mode_labels, mode_idx) { idx =>
+                    let m: BatteryTestMode = match idx {
+                        0u64 => .Charging
+                        1u64 => .DischargingIdle
+                        _ => .DischargingLoad
+                    }
+                    Msg.SetBatteryMode { mode: m }
+                }
+            }
+            v.row("int_row", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                let il_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD), color: .Some(p_muted()), opacity: 1.0 })
+                v.text("il", "INTERVAL:", il_st)
+                let int_idx: u64 = match bt.interval_sec {
+                    5u64 => 0u64
+                    15u64 => 1u64
+                    30u64 => 2u64
+                    _ => 3u64
+                }
+                let int_labels: [str; 4] = ["5s", "15s", "30s", "60s"]
+                sharp_tabs(mut v, "bt_int", int_labels, int_idx) { idx =>
+                    let sec: u64 = match idx {
+                        0u64 => 5u64
+                        1u64 => 15u64
+                        2u64 => 30u64
+                        _ => 60u64
+                    }
+                    Msg.SetBatteryInterval { sec }
+                }
+            }
+        }
+
+        if !bl.present {
+            sharp_callout(mut v, "bt_none", .Warn, "No Battery Detected", "This system does not report a Windows battery device.")
+        } else if bt.mode is .Charging && !bl.ac_online {
+            sharp_callout(mut v, "bt_ac_warn", .Warn, "AC Charger Not Connected", "Plug in your AC power adapter to measure charging speed and time to 100%.")
+        } else if !(bt.mode is .Charging) && bl.ac_online {
+            sharp_callout(mut v, "bt_dc_warn", .Info, "Currently on AC Power", "Unplug AC power to measure real battery discharge and runtime. CPU Load mode auto-stops safely at ${fmt_f64_0(bt.safety_floor_pct)}%.")
+        }
+    }
+
+    let kpi_cols: [ui.GridTrack; 3] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }]
+    v.grid("bt_kpis", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, kpi_cols) { mut v =>
+        let lvl_col = if bl.charging { p_green() } else if bl.level_pct <= 20.0 { p_red() } else { p_amber() }
+        let lvl_det = if s.battery.full_charge_mwh > 0u64 {
+            "${bl.capacity_mwh} / ${s.battery.full_charge_mwh} mWh  |  ${bl.state}"
+        } else {
+            bl.state.clone()
+        }
+        draw_kpi_card(mut v, "bk_lvl", KpiSpec {
+            label: "CURRENT CHARGING LEVEL"
+            value: "${fmt_f64_1(bl.level_pct)}%"
+            detail: lvl_det
+            accent: lvl_col
+        })
+
+        let started_val = if bt.started_at.is_empty() { "Not started" } else { bt.started_at.clone() }
+        let started_det = if bt.started_at.is_empty() {
+            "Mode: ${battery_mode_label(bt.mode)}"
+        } else {
+            "Start Level: ${fmt_f64_1(bt.start_pct)}% (${bt.start_mwh} mWh)"
+        }
+        draw_kpi_card(mut v, "bk_start", KpiSpec {
+            label: "STARTED AT"
+            value: started_val
+            detail: started_det
+            accent: p_sky()
+        })
+
+        let elap_det = if bt.running {
+            let next_in = std.num.max<f64>(0.0, bt.next_record_sec - bt.elapsed_sec)
+            "${bt.points.len()} intervals logged  |  Next in ${fmt_f64_0(next_in)}s"
+        } else if bt.completed {
+            "Ended ${bt.ended_at}  |  ${bt.points.len()} intervals"
+        } else {
+            "Interval: every ${bt.interval_sec}s"
+        }
+        draw_kpi_card(mut v, "bk_elap", KpiSpec {
+            label: "ELAPSED TIME"
+            value: fmt_elapsed_hms(bt.elapsed_sec)
+            detail: elap_det
+            accent: p_cyan()
+        })
+
+        let delta = if bt.started_at.is_empty() { 0.0 } else { bl.level_pct - bt.start_pct }
+        let delta_sign = if delta > 0.0 { "+" } else { "" }
+        let rate_sign = if bt.rate_pct_per_hr > 0.0 { "+" } else { "" }
+        draw_kpi_card(mut v, "bk_delta", KpiSpec {
+            label: "LEVEL DELTA & RATE"
+            value: "${delta_sign}${fmt_f64_1(delta)}%"
+            detail: "Rate: ${rate_sign}${fmt_f64_1(bt.rate_pct_per_hr)} %/hr"
+            accent: p_purple()
+        })
+
+        let signed_live_w = if bl.has_rate {
+            if bl.discharging && bl.rate_w > 0.0 { -bl.rate_w } else { bl.rate_w }
+        } else {
+            0.0
+        }
+        let w_sign = if signed_live_w > 0.0 { "+" } else { "" }
+        let pwr_val = if bl.has_rate { "${w_sign}${fmt_f64_1(signed_live_w)} W" } else { "N/A" }
+        let volt_str = if bl.voltage_mv > 0u64 { "${fmt_f64_2(bl.voltage_mv.to_f64() / 1000.0)} V" } else { "N/A" }
+        let pwr_det = if bt.rate_w_samples > 0u64 {
+            "Avg ${fmt_f64_1(bt.avg_rate_w)} W  |  Pack $volt_str"
+        } else {
+            "Pack Voltage: $volt_str"
+        }
+        draw_kpi_card(mut v, "bk_pwr", KpiSpec {
+            label: "LIVE POWER & VOLTAGE"
+            value: pwr_val
+            detail: pwr_det
+            accent: p_pink()
+        })
+
+        let rt_lbl = if bt.mode is .Charging { "EST. TIME TO 100% FULL" } else { "EST. REMAINING RUNTIME" }
+        let rt_val = if bt.mode is .Charging {
+            if bl.level_pct >= 99.5 { "Full (100%)" } else { fmt_runtime_sec(bt.est_time_to_full_sec) }
+        } else {
+            fmt_runtime_sec(bt.est_remaining_sec)
+        }
+        let rt_det = if bt.mode is .Charging {
+            "Battery Health: ${fmt_f64_1(s.battery.health_pct)}% (${s.battery.health_grade})"
+        } else {
+            "Projected 100%->0%: ${fmt_runtime_sec(bt.est_full_runtime_sec)}"
+        }
+        draw_kpi_card(mut v, "bk_rt", KpiSpec {
+            label: rt_lbl
+            value: rt_val
+            detail: rt_det
+            accent: if bt.mode is .Charging { p_green() } else { p_amber() }
+        })
+    }
+
+    v.col("bt_bar_card", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: card_st }) { mut v =>
+        v.row("bh", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+            let h_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
+            let m_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(p_muted()), opacity: 1.0 })
+            v.text("h", "Live Charge Meter", h_st)
+            v.text("m", "${fmt_f64_1(bl.level_pct)}%  (${bl.state})", m_st)
+        }
+        sharp_progress_bar(mut v, "bt_pbar", (bl.level_pct / 100.0).to_f32(), if bl.charging { p_green() } else { p_accent() })
+    }
+
+    v.col("bt_chart_card", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: card_st }) { mut v =>
+        v.row("ch_h", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+            let h_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
+            v.text("h", "Battery Level Over Time (0% - 100%, Dashed = ${fmt_f64_0(bt.safety_floor_pct)}% Floor)", h_st)
+            v.row("ch_leg", ui.Box { w: .Hug, h: .Hug, gap: 14.0 }) { mut v =>
+                let lcol = if bt.mode is .Charging { p_green() } else { p_amber() }
+                draw_legend_chip(mut v, "bl1", "Level (${fmt_f64_1(bl.level_pct)}%)", lcol)
+                draw_legend_chip(mut v, "bl2", "Min ${fmt_f64_1(bt.min_pct)}% / Max ${fmt_f64_1(bt.max_pct)}%", p_sky())
+                draw_legend_chip(mut v, "bl3", "Safety Floor (${fmt_f64_0(bt.safety_floor_pct)}%)", p_red())
+            }
+        }
+        let cv_st = v.style(ui.Style { bg: .Some(p_bg()), border: .Some(p_border()), border_w: 1.0, radius: 0.0, opacity: 1.0 })
+        let is_chg = bt.mode is .Charging
+        v.canvas_static_styled("cv_bat_lvl", ui.Size { w: 940.0, h: 210.0 }, cv_st) { mut c =>
+            paint_battery_level_chart(mut c, bt.chart_levels.view_of(), is_chg, bt.safety_floor_pct)
+        }
+    }
+
+    v.col("bt_tbl_card", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: card_st }) { mut v =>
+        v.row("th_top", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+            let h_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
+            let m_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(p_muted()), opacity: 1.0 })
+            v.text("h", "Recorded Battery Intervals", h_st)
+            v.text("m", "${bt.points.len()} samples (every ${bt.interval_sec}s)", m_st)
+        }
+        if bt.points.len() == 0u64 {
+            let em_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(p_muted()), opacity: 1.0 })
+            v.text("em", "Press 'Start Battery Test' to begin recording battery level, wattage, voltage, and runtime over intervals.", em_st)
+        } else {
+            let cols: [ui.GridTrack; 8] = [
+                .Fixed { pt: 46.0 },
+                .Fixed { pt: 88.0 },
+                .Fixed { pt: 88.0 },
+                .Fixed { pt: 86.0 },
+                .Fixed { pt: 82.0 },
+                .Fixed { pt: 105.0 },
+                .Fixed { pt: 88.0 },
+                .Fr { n: 1.0 },
+            ]
+            let th_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), color: .Some(p_muted()), opacity: 1.0 })
+            let hdr_row_st = v.style(ui.Style { bg: .Some(p_surface2()), border: .Some(p_border()), border_w: 1.0, radius: 0.0, pad: ui.Insets.xy(10.0, 6.0), opacity: 1.0 })
+            v.grid("b_thead", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: hdr_row_st }, cols) { mut v =>
+                v.text("c0", "#", th_st)
+                v.text("c1", "TIME", th_st)
+                v.text("c2", "ELAPSED", th_st)
+                v.text("c3", "LEVEL %", th_st)
+                v.text("c4", "DELTA", th_st)
+                v.text("c5", "CAPACITY", th_st)
+                v.text("c6", "POWER", th_st)
+                v.text("c7", "VOLTAGE / STATE", th_st)
+            }
+            let td_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(p_text()), opacity: 1.0 })
+            let mut_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(p_muted()), opacity: 1.0 })
+            let num_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(p_text()), opacity: 1.0 })
+            let chg_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(p_green_fg()), opacity: 1.0 })
+            let dcg_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(p_amber_fg()), opacity: 1.0 })
+
+            let total = bt.points.len()
+            let count = if total > 80u64 { 80u64 } else { total }
+            for k in 0..count {
+                let idx = total - 1u64 - k
+                let pt = bt.points[idx]
+                let d_pct = pt.level_pct - bt.start_pct
+                let d_sign = if d_pct > 0.0 { "+" } else { "" }
+                let w_sign = if pt.rate_w > 0.0 { "+" } else { "" }
+                let row_bg = if (k % 2u64) == 1u64 { p_row_alt() } else { p_surface() }
+                let r_st = v.style(ui.Style { bg: .Some(row_bg), pad: ui.Insets.xy(10.0, 5.0), radius: 0.0, opacity: 1.0 })
+                let lvl_st = if pt.rate_w > 0.0 { chg_st } else if pt.rate_w < 0.0 { dcg_st } else { num_st }
+                v.col_ix(idx, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    v.grid("r", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: r_st }, cols) { mut v =>
+                        v.text("c0", "${idx + 1u64}", mut_st)
+                        v.text("c1", pt.ts, mut_st)
+                        v.text("c2", fmt_elapsed_hms(pt.t_sec), num_st)
+                        v.text("c3", "${fmt_f64_1(pt.level_pct)}%", lvl_st)
+                        v.text("c4", "${d_sign}${fmt_f64_1(d_pct)}%", num_st)
+                        v.text("c5", "${pt.capacity_mwh} mWh", mut_st)
+                        v.text("c6", "${w_sign}${fmt_f64_1(pt.rate_w)} W", lvl_st)
+                        v.text("c7", "${fmt_f64_2(pt.voltage_mv.to_f64() / 1000.0)} V  |  ${pt.state}", td_st)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_sensors_tab(s: AppState, mut v: ui.View<Msg>) {
+    let card_st = sharp_card_style(mut v)
+    v.col("sens_wrap", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: card_st }) { mut v =>
+        v.row("fbar", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+            let filter_labels: [str; 5] = ["All", "Temperatures", "Fans", "Power & Clocks", "Usage"]
+            sharp_tabs(mut v, "sfilt", filter_labels, s.sensor_filter) { idx =>
+                Msg.SelectSensorFilter { idx }
+            }
+            let cnt_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(p_muted()), opacity: 1.0 })
+            let src_lbl = if s.latest.hwinfo_ok { "HWiNFO64 sensors: ${s.latest.sensors.len()}" } else { "Native Windows sensors: ${s.latest.sensors.len()}" }
+            v.text("cnt", src_lbl, cnt_st)
+        }
+
+        if !s.latest.hwinfo_ok {
+            sharp_callout(
+                mut v,
+                "native_note",
+                .Info,
+                "Native Windows Telemetry Active (PDH + NVMe IOCTL + NVML)",
+                "Streaming live Windows sensors. Launch HWiNFO64 with Shared Memory Support for Intel per-core DTS temps, RAPL watts, and EC fan RPM.",
+            )
+        }
+
+        if s.latest.sensors.len() == 0u64 {
+            draw_kv_row(mut v, "fb1", "Windows CPU Usage", "${fmt_f64_1(s.latest.cpu_usage)}%")
+            draw_kv_row(mut v, "fb2", "Windows Physical Memory Load", "${fmt_f64_1(s.latest.ram_load)}%")
+        } else {
+            let filt: SensorFilter = match s.sensor_filter {
+                1u64 => .Temperature
+                2u64 => .Fan
+                3u64 => .PowerClock
+                4u64 => .Usage
+                _ => .All
+            }
+            let tbl_cols: [ui.GridTrack; 6] = [
+                .Fixed { pt: 95.0 },
+                .Fr { n: 1.5 },
+                .Fr { n: 1.8 },
+                .Fixed { pt: 95.0 },
+                .Fixed { pt: 95.0 },
+                .Fixed { pt: 95.0 },
+            ]
+            let th_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), color: .Some(p_muted()), opacity: 1.0 })
+            let hdr_row_st = v.style(ui.Style { bg: .Some(p_surface2()), border: .Some(p_border()), border_w: 1.0, radius: 0.0, pad: ui.Insets.xy(10.0, 6.0), opacity: 1.0 })
+            v.grid("thead", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: hdr_row_st }, tbl_cols) { mut v =>
+                v.text("c0", "CATEGORY", th_st)
+                v.text("c1", "SOURCE", th_st)
+                v.text("c2", "METRIC", th_st)
+                v.text("c3", "CURRENT", th_st)
+                v.text("c4", "MIN", th_st)
+                v.text("c5", "MAX", th_st)
+            }
+            let td_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(p_text()), opacity: 1.0 })
+            let mut_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(p_muted()), opacity: 1.0 })
+            let num_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(p_text()), opacity: 1.0 })
+            let hot_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(p_red_fg()), opacity: 1.0 })
+            let warm_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(p_amber_fg()), opacity: 1.0 })
+            let cool_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(p_green_fg()), opacity: 1.0 })
+
+            let shown: u64 = 0u64
+            for i in 0..s.latest.sensors.len() {
+                if shown >= 80u64 { break }
+                let sr = s.latest.sensors[i]
+                if !sensor_matches_filter(sr.sensor_type, filt) { continue }
+                shown += 1u64
+                let row_bg = if (shown % 2u64) == 0u64 { p_row_alt() } else { p_surface() }
+                let r_st = v.style(ui.Style { bg: .Some(row_bg), pad: ui.Insets.xy(10.0, 5.0), radius: 0.0, opacity: 1.0 })
+                v.col_ix(i, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    v.grid("r", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: r_st }, tbl_cols) { mut v =>
+                        let cur_st = if sr.sensor_type == 1u64 {
+                            if sr.value >= 92.0 { hot_st } else if sr.value >= 78.0 { warm_st } else { cool_st }
+                        } else {
+                            num_st
+                        }
+                        v.text("c0", sensor_category_name(sr.sensor_type), mut_st)
+                        v.text("c1", sr.sensor_name, mut_st)
+                        v.text("c2", sr.label, td_st)
+                        v.text("c3", "${fmt_f64_1(sr.value)} ${sr.unit}", cur_st)
+                        v.text("c4", "${fmt_f64_1(sr.value_min)} ${sr.unit}", num_st)
+                        v.text("c5", "${fmt_f64_1(sr.value_max)} ${sr.unit}", num_st)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_system_tab(s: AppState, mut v: ui.View<Msg>) {
+    let card_st = sharp_card_style(mut v)
+    let cols: [ui.GridTrack; 2] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }]
+    v.grid("sys_grid", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, cols) { mut v =>
+        v.col("specs_card", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: card_st }) { mut v =>
+            let h_st = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
+            v.text("h", "Hardware & OS Specifications", h_st)
+            sharp_divider_h(mut v, "d")
+            draw_kv_row(mut v, "s0", "Computer Name", s.specs.computer_name)
+            draw_kv_row(mut v, "s1", "System Model", "${s.specs.manufacturer} ${s.specs.model}")
+            draw_kv_row(mut v, "s2", "BIOS Version", s.specs.bios)
+            draw_kv_row(mut v, "s3", "Operating System", s.specs.os)
+            draw_kv_row(mut v, "s4", "Processor", s.specs.cpu)
+            draw_kv_row(mut v, "s5", "Cores / Threads", "${s.specs.cores} Physical / ${s.specs.threads} Logical (${s.specs.base_mhz} MHz)")
+            draw_kv_row(mut v, "s6", "Installed RAM", "${fmt_f64_1(s.specs.ram_gb)} GB (${s.specs.avail_ram_mb} MB available)")
+            draw_kv_row(mut v, "s7", "Primary GPU", "${s.specs.gpu} (${s.specs.gpu_vram_mb} MB VRAM)")
+            draw_kv_row(mut v, "s8", "Storage", s.specs.disk)
+        }
+
+        v.col("bat_card", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: card_st }) { mut v =>
+            let h_st = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
+            v.text("h", "Battery Health & Power Diagnostics", h_st)
+            sharp_divider_h(mut v, "d")
+            if s.battery.present {
+                let h_val_st = v.style(ui.Style { font: ui.Font.sized(22.0, ui.FACE_SEMIBOLD), color: .Some(p_green_fg()), opacity: 1.0 })
+                v.text("hv", "${fmt_f64_1(s.battery.health_pct)}% Health (${s.battery.health_grade})", h_val_st)
+                sharp_meter(mut v, "bm", (s.battery.wear_pct / 100.0).to_f32(), 0.2, 0.4)
+                draw_kv_row(mut v, "b1", "Battery Model", "${s.battery.name} (${s.battery.manufacturer})")
+                draw_kv_row(mut v, "b2", "Chemistry / Serial", "${s.battery.chemistry} / ${s.battery.serial_number}")
+                draw_kv_row(mut v, "b3", "Full / Design Capacity", "${s.battery.full_charge_mwh} / ${s.battery.design_capacity_mwh} mWh")
+                draw_kv_row(mut v, "b4", "Wear Level / Cycles", "${fmt_f64_1(s.battery.wear_pct)}% / ${s.battery.cycle_count}")
+                draw_kv_row(mut v, "b5", "Voltage", "${fmt_f64_2(s.battery.design_voltage_mv.to_f64() / 1000.0)} V (${s.battery.design_voltage_mv} mV)")
+                draw_kv_row(mut v, "b6", "Power Source", s.battery.power_source)
+                draw_kv_row(mut v, "b7", "Charge Level", "${s.battery.start_charge_pct}% -> ${s.battery.end_charge_pct}%")
+                draw_kv_row(mut v, "b8", "Est. Stress / Light Runtime", "${fmt_duration_min(s.battery.est_stress_runtime_min)} / ${fmt_duration_min(s.battery.est_light_runtime_min)}")
+            } else {
+                let empty_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(p_muted()), opacity: 1.0 })
+                v.text("nb", "No battery detected (Desktop / AC-only system).", empty_st)
+                draw_kv_row(mut v, "ps", "Power Source", s.battery.power_source)
+            }
+        }
+    }
+}
+
+priv fn draw_sidebar_item(mut v: ui.View<Msg>, key: str, label: str, active: bool, idx: u64) {
+    let (bg, hover, pressed, fg, border_col, bw) = if active {
+        (p_accent(), p_accent_hover(), p_accent_pressed(), p_white(), p_accent_border(), 2.0f32)
+    } else {
+        (p_surface2(), p_surface_hover(), p_surface_pressed(), p_text(), p_border(), 1.0f32)
+    }
+    let btn_st = v.style(ui.Style {
+        font: ui.Font.aligned(12.5, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, .Left)
+        bg: .Some(bg)
+        hover_bg: .Some(hover)
+        pressed_bg: .Some(pressed)
+        color: .Some(fg)
+        border: .Some(border_col)
+        border_w: bw
+        radius: 0.0
+        pad: ui.Insets.xy(12.0, 9.0)
+        opacity: 1.0
+    })
+    v.button_box(key, label, .Fill, .Fixed { pt: 36.0 }, btn_st, Msg.SelectTab { idx })
+}
+
+priv fn draw_sidebar(s: AppState, mut v: ui.View<Msg>) {
+    let sb_st = v.style(ui.Style {
+        bg: .Some(p_surface())
+        border: .Some(p_border())
+        border_w: 1.0
+        radius: 0.0
+        pad: ui.Insets.xy(12.0, 14.0)
+        opacity: 1.0
+    })
+    v.col("sidebar", ui.Box { w: .Fixed { pt: 212.0 }, h: .Fill, gap: 10.0, justify: .SpaceBetween, style: sb_st }) { mut v =>
+        v.col("sb_top", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            let brand_st = v.style(ui.Style { font: ui.Font.sized(14.5, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
+            let sub_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(p_muted()), opacity: 1.0 })
+            v.text("brand", "Blood Stress Suite", brand_st)
+            v.text("sub", "Native Hardware Diagnostics", sub_st)
+            sharp_button(
+                mut v,
+                "sb_fs",
+                if s.win_fullscreen { "Exit Fullscreen" } else { "Toggle Fullscreen" },
+                SharpBtnSpec { kind: .Secondary, state: if s.win_fullscreen { .Selected } else { .Enabled }, size: .Sm, fill: true },
+                Msg.ToggleFullscreen,
+            )
+            sharp_divider_h(mut v, "sdiv1")
+
+            let sec_st = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD), color: .Some(p_muted()), opacity: 1.0 })
+            v.text("sec_nav", "SECTIONS", sec_st)
+            draw_sidebar_item(mut v, "nav_0", "Dashboard", s.active_tab == 0u64, 0u64)
+            draw_sidebar_item(mut v, "nav_1", "Benchmarks", s.active_tab == 1u64, 1u64)
+            draw_sidebar_item(mut v, "nav_2", "Battery Test", s.active_tab == 2u64, 2u64)
+            draw_sidebar_item(mut v, "nav_3", "Hardware Tests", s.active_tab == 3u64, 3u64)
+            draw_sidebar_item(mut v, "nav_4", "Live Sensors", s.active_tab == 4u64, 4u64)
+            draw_sidebar_item(mut v, "nav_5", "System & Battery", s.active_tab == 5u64, 5u64)
+        }
+
+        let mini_st = v.style(ui.Style {
+            bg: .Some(p_surface2())
+            border: .Some(p_border())
+            border_w: 1.0
+            radius: 0.0
+            pad: ui.Insets.xy(10.0, 10.0)
+            opacity: 1.0
+        })
+        v.col("sb_foot", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: mini_st }) { mut v =>
+            let fh_st = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD), color: .Some(p_muted()), opacity: 1.0 })
+            v.text("fh", "LIVE SNAPSHOT", fh_st)
+            draw_kv_row(mut v, "m_cpu", "CPU Load", "${fmt_f64_0(s.latest.cpu_usage)}%")
+            draw_kv_row(mut v, "m_ram", "RAM Load", "${fmt_f64_0(s.latest.ram_load)}%")
+            if s.latest.has_cpu_temp {
+                draw_kv_row(mut v, "m_tmp", "Temp", "${fmt_f64_1(s.latest.cpu_temp)} C")
+            }
+            if s.battery_live.present {
+                draw_kv_row(mut v, "m_bat", "Battery", "${fmt_f64_1(s.battery_live.level_pct)}%")
+            }
+            if s.latest.hwinfo_ok {
+                sharp_badge(mut v, "sb_hw", "HWiNFO64: SM2 OK", .Ok)
+            } else if s.hwinfo_launch.status is .NotFound {
+                sharp_badge(mut v, "sb_hw", "HWiNFO64: MISSING", .Danger)
+            } else {
+                sharp_badge(mut v, "sb_hw", "HWiNFO64: FALLBACK", .Warn)
+            }
+            let errs = total_mem_errors(s)
+            if errs > 0 {
+                sharp_badge(mut v, "sb_err", "RAM ERRORS: $errs", .Danger)
+            }
+            if s.running {
+                sharp_badge(mut v, "sb_run", "STRESS ACTIVE", .Warn)
+            } else if s.bat_test.running {
+                sharp_badge(mut v, "sb_bat", "BATTERY TEST", .Info)
+            } else {
+                sharp_badge(mut v, "sb_ok", "IDLE / READY", .Ok)
+            }
+            if !s.last_report_path.is_empty() {
+                sharp_button(mut v, "sb_open_rep", "Open Last Report", SharpBtnSpec { kind: .Secondary, state: .Enabled, size: .Sm, fill: true }, Msg.OpenLastReport)
+            }
+        }
+    }
+}
+
+pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
+    if s.diag.dp_overlay {
+        draw_dead_pixel_overlay(s, mut v)
+        return
+    }
+    let frame_st = v.style(ui.Style {
+        bg: .Some(p_bg())
+        radius: 0.0
+        pad: ui.Insets.all(0.0)
+        opacity: 1.0
+    })
+    v.col("app_frame", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: frame_st }) { mut v =>
+        draw_custom_titlebar(s, mut v)
+
+        let body_st = v.style(ui.Style {
+            bg: .Some(p_bg())
+            pad: ui.Insets.xy(12.0, 12.0)
+            radius: 0.0
+            opacity: 1.0
+        })
+        v.row("root_shell", ui.Box { w: .Fill, h: .Fill, gap: 12.0, style: body_st }) { mut v =>
+            draw_sidebar(s, mut v)
+
+            v.col("main_col", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
+                draw_hwinfo_warning_banner(s, mut v)
+                draw_running_strip(s, mut v)
+
+                v.scroll("body_scroll", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
+                    match s.active_tab {
+                        0u64 => draw_dashboard_tab(s, mut v)
+                        1u64 => draw_benchmarks_tab(s, mut v)
+                        2u64 => draw_battery_test_tab(s, mut v)
+                        3u64 => draw_diagnostics_tab(s, mut v)
+                        4u64 => draw_sensors_tab(s, mut v)
+                        _ => draw_system_tab(s, mut v)
+                    }
+                }
+            }
+        }
+    }
+}

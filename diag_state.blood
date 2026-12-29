@@ -1,0 +1,596 @@
+namespace stress_suite
+
+pub struct DisplayInfo {
+    pub monitor: str = "Primary Display"
+    pub width: u64 = 1920u64
+    pub height: u64 = 1080u64
+    pub hz: u64 = 60u64
+    pub bpp: u64 = 32u64
+    pub dwm_hz: f64 = 60.0
+    pub dwm_frame_ms: f64 = 16.67
+}
+
+pub struct RefreshPoll {
+    pub running: bool = false
+    pub measured_hz: f64 = 0.0
+    pub avg_ms: f64 = 0.0
+    pub min_ms: f64 = 0.0
+    pub max_ms: f64 = 0.0
+    pub jitter_ms: f64 = 0.0
+    pub frames: u64 = 0u64
+    pub dropped: u64 = 0u64
+    pub recent_ms: Vec<f64> = []
+}
+
+pub struct CameraPoll {
+    pub running: bool = false
+    pub device_count: u64 = 0u64
+    pub device_name: str = "Not probed"
+    pub status: str = "Ready — press Start Camera Preview"
+    pub width: u64 = 0u64
+    pub height: u64 = 0u64
+    pub fps: f64 = 0.0
+    pub frames: u64 = 0u64
+    pub avg_luma: f64 = 0.0
+}
+
+pub struct MicPoll {
+    pub running: bool = false
+    pub recording: bool = false
+    pub playing: bool = false
+    pub rec_sec: f64 = 0.0
+    pub device_count: u64 = 0u64
+    pub device_name: str = "Not probed"
+    pub status: str = "Ready — press Start Mic Test"
+    pub rms_pct: f64 = 0.0
+    pub peak_pct: f64 = 0.0
+    pub max_peak_pct: f64 = 0.0
+    pub db_fs: f64 = -96.0
+    pub clipping: bool = false
+    pub wave: Vec<f64> = []
+}
+
+pub struct SpkPoll {
+    pub playing: bool = false
+    pub left_lvl: f64 = 0.0
+    pub right_lvl: f64 = 0.0
+    pub native_vol_pct: i32 = 50
+    pub native_muted: bool = false
+    pub native_vol_ok: bool = false
+    pub active_label: str = "Ready — choose Left, Right, Mono, or Auto Sweep"
+}
+
+pub struct PointerPoll {
+    pub focused: bool = false
+    pub screen_x: i64 = 0
+    pub screen_y: i64 = 0
+    pub rel_x: i64 = 0
+    pub rel_y: i64 = 0
+    pub win_w: i64 = 1
+    pub win_h: i64 = 1
+    pub left_down: bool = false
+    pub right_down: bool = false
+    pub middle_down: bool = false
+    pub wheel_v: i64 = 0
+    pub wheel_h: i64 = 0
+}
+
+@derive(Copy)
+pub struct TouchPt {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub pressed: bool = false
+}
+
+pub struct KeyDef {
+    pub vk: u64
+    pub label: str
+    pub weight: f32 = 1.0
+}
+
+pub struct DiagState {
+    pub sub_tab: u64 = 0u64 // 0=DeadPixel, 1=RefreshRate, 2=Camera, 3=Keyboard, 4=Touchpad
+
+    // Dead Pixel Test
+    pub dp_pattern: u64 = 0u64 // 0..9
+    pub dp_overlay: bool = false
+    pub dp_show_hud: bool = true
+    pub dp_auto_cycle: bool = false
+    pub dp_cycle_acc: f64 = 0.0
+    pub dp_verdict: str = "Not inspected"
+
+    // Refresh Rate Test
+    pub display: DisplayInfo = DisplayInfo {}
+    pub rf_poll: RefreshPoll = RefreshPoll {}
+    pub rf_speed_mult: f32 = 1.0
+    pub rf_anim_sec: f64 = 0.0
+
+    // Camera Test
+    pub cam_probed: bool = false
+    pub cam_mirror: bool = true
+    pub cam_poll: CameraPoll = CameraPoll {}
+
+    // Keyboard Test
+    pub kb_held: Vec<u8> = []
+    pub kb_prev: Vec<u8> = []
+    pub kb_tested: Vec<u8> = []
+    pub kb_last_key: str = "Press any key..."
+    pub kb_last_vk: u64 = 0u64
+    pub kb_held_count: u64 = 0u64
+    pub kb_max_rollover: u64 = 0u64
+    pub kb_total_presses: u64 = 0u64
+
+    // Touchpad / Pointer Test (strictly scoped inside the touchpad pad box!)
+    pub tp_inside: bool = false
+    pub tp_x: f32 = 0.0
+    pub tp_y: f32 = 0.0
+    pub tp_nx: f32 = 0.5
+    pub tp_ny: f32 = 0.5
+    pub tp_prev_x: f32 = 0.0
+    pub tp_prev_y: f32 = 0.0
+    pub tp_has_prev: bool = false
+    pub tp_left_down: bool = false
+    pub tp_right_down: bool = false
+    pub tp_middle_down: bool = false
+    pub tp_left_clicks: u64 = 0u64
+    pub tp_right_clicks: u64 = 0u64
+    pub tp_middle_clicks: u64 = 0u64
+    pub tp_scroll_up: u64 = 0u64
+    pub tp_scroll_down: u64 = 0u64
+    pub tp_scroll_left: u64 = 0u64
+    pub tp_scroll_right: u64 = 0u64
+    pub tp_scroll_x: f32 = 0.5
+    pub tp_scroll_y: f32 = 0.5
+    pub tp_total_dist_px: f64 = 0.0
+    pub tp_move_events: u64 = 0u64
+    pub tp_trail: Vec<TouchPt> = []
+
+    // Microphone Test
+    pub mic_poll: MicPoll = MicPoll {}
+
+    // Speakers Test (Left / Right / Mono / Auto — uses Windows native master volume)
+    pub spk_device_count: u64 = 0u64
+    pub spk_device_name: str = "Not probed"
+    pub spk_freq_hz: i32 = 440
+    pub spk_poll: SpkPoll = SpkPoll {}
+}
+
+pub fn init_diag_state() -> DiagState needs { HwNative } {
+    let display = query_display_info()
+    let (cam_cnt, cam_name) = probe_camera_device()
+    let cam_poll = CameraPoll {
+        device_count: cam_cnt
+        device_name: cam_name
+        status: if cam_cnt > 0u64 { "Ready — press Start Camera Preview" } else { "No webcam detected" }
+    }
+    let (mic_cnt, mic_name) = probe_mic_device()
+    let mic_poll = MicPoll {
+        device_count: mic_cnt
+        device_name: mic_name
+        status: if mic_cnt > 0u64 { "Ready — press Start Mic Test to measure live input" } else { "No microphone detected" }
+    }
+    let (spk_cnt, spk_name) = probe_spk_device()
+    let (nvol, nmuted, nok) = get_native_speaker_volume()
+    let spk_poll = SpkPoll {
+        native_vol_pct: nvol
+        native_muted: nmuted
+        native_vol_ok: nok
+    }
+    DiagState {
+        display
+        cam_probed: true
+        cam_poll
+        mic_poll
+        spk_device_count: spk_cnt
+        spk_device_name: spk_name
+        spk_poll
+        kb_held: Vec.filled<u8>(256u64, 0u8)
+        kb_prev: Vec.filled<u8>(256u64, 0u8)
+        kb_tested: Vec.filled<u8>(256u64, 0u8)
+    }
+}
+
+pub fn dead_pixel_pattern_name(idx: u64) -> str {
+    match idx % 10u64 {
+        0u64 => "Pure Red (#FF0000)"
+        1u64 => "Pure Green (#00FF00)"
+        2u64 => "Pure Blue (#0000FF)"
+        3u64 => "Pure White (#FFFFFF)"
+        4u64 => "Pure Black (#000000)"
+        5u64 => "Cyan (#00FFFF)"
+        6u64 => "Magenta (#FF00FF)"
+        7u64 => "Yellow (#FFFF00)"
+        8u64 => "50% Neutral Gray (#808080)"
+        _ => "High-Contrast Pixel Grid"
+    }
+}
+
+pub fn dead_pixel_pattern_color(idx: u64) -> ui.Color {
+    match idx % 10u64 {
+        0u64 => ui.Color.from_rgb(0xff0000u32, 1.0)
+        1u64 => ui.Color.from_rgb(0x00ff00u32, 1.0)
+        2u64 => ui.Color.from_rgb(0x0000ffu32, 1.0)
+        3u64 => ui.Color.from_rgb(0xffffffu32, 1.0)
+        4u64 => ui.Color.from_rgb(0x000000u32, 1.0)
+        5u64 => ui.Color.from_rgb(0x00ffffu32, 1.0)
+        6u64 => ui.Color.from_rgb(0xff00ffu32, 1.0)
+        7u64 => ui.Color.from_rgb(0xffff00u32, 1.0)
+        8u64 => ui.Color.from_rgb(0x808080u32, 1.0)
+        _ => ui.Color.from_rgb(0x111111u32, 1.0)
+    }
+}
+
+pub fn vk_name(vk: u64) -> str {
+    if vk >= 0x41u64 && vk <= 0x5Au64 {
+        let b = std.bytes.Bytes.with_capacity(1u64)
+        b.push_byte(vk.to_u8())
+        return b.to_str() ?? "KEY"
+    }
+    if vk >= 0x30u64 && vk <= 0x39u64 {
+        let b = std.bytes.Bytes.with_capacity(1u64)
+        b.push_byte(vk.to_u8())
+        return b.to_str() ?? "NUM"
+    }
+    if vk >= 0x70u64 && vk <= 0x7Bu64 {
+        let fn_num = vk - 0x6Fu64
+        return "F$fn_num"
+    }
+    match vk {
+        0x1Bu64 => "ESC"
+        0xC0u64 => "` ~"
+        0xBDu64 => "- _"
+        0xBBu64 => "= +"
+        0x08u64 => "BACKSPACE"
+        0x09u64 => "TAB"
+        0xDBu64 => "[ {"
+        0xDDu64 => "] }"
+        0xDCu64 => "\\ |"
+        0x14u64 => "CAPS LOCK"
+        0xBAu64 => "; :"
+        0xDEu64 => "' \""
+        0x0Du64 => "ENTER"
+        0xA0u64 => "L-SHIFT"
+        0xA1u64 => "R-SHIFT"
+        0x10u64 => "SHIFT"
+        0xBCu64 => ", <"
+        0xBEu64 => ". >"
+        0xBFu64 => "/ ?"
+        0xA2u64 => "L-CTRL"
+        0xA3u64 => "R-CTRL"
+        0x11u64 => "CTRL"
+        0x5Bu64 => "L-WIN"
+        0x5Cu64 => "R-WIN"
+        0xA4u64 => "L-ALT"
+        0xA5u64 => "R-ALT"
+        0x12u64 => "ALT"
+        0x20u64 => "SPACE"
+        0x25u64 => "LEFT"
+        0x26u64 => "UP"
+        0x27u64 => "RIGHT"
+        0x28u64 => "DOWN"
+        0x2Cu64 => "PRTSC"
+        0x2Du64 => "INS"
+        0x2Eu64 => "DEL"
+        0x24u64 => "HOME"
+        0x23u64 => "END"
+        0x21u64 => "PGUP"
+        0x22u64 => "PGDN"
+        _ => "VK 0x${vk}"
+    }
+}
+
+pub fn keyboard_rows() -> Vec<Vec<KeyDef>> {
+    let rows: Vec<Vec<KeyDef>> = []
+    // Row 0: Function keys
+    rows.push([
+        KeyDef { vk: 0x1Bu64, label: "Esc", weight: 1.2 },
+        KeyDef { vk: 0x70u64, label: "F1" },
+        KeyDef { vk: 0x71u64, label: "F2" },
+        KeyDef { vk: 0x72u64, label: "F3" },
+        KeyDef { vk: 0x73u64, label: "F4" },
+        KeyDef { vk: 0x74u64, label: "F5" },
+        KeyDef { vk: 0x75u64, label: "F6" },
+        KeyDef { vk: 0x76u64, label: "F7" },
+        KeyDef { vk: 0x77u64, label: "F8" },
+        KeyDef { vk: 0x78u64, label: "F9" },
+        KeyDef { vk: 0x79u64, label: "F10" },
+        KeyDef { vk: 0x7Au64, label: "F11" },
+        KeyDef { vk: 0x7Bu64, label: "F12" },
+        KeyDef { vk: 0x2Cu64, label: "PrtSc", weight: 1.1 },
+        KeyDef { vk: 0x2Eu64, label: "Del", weight: 1.1 },
+    ])
+    // Row 1: Numbers
+    rows.push([
+        KeyDef { vk: 0xC0u64, label: "`" },
+        KeyDef { vk: 0x31u64, label: "1" },
+        KeyDef { vk: 0x32u64, label: "2" },
+        KeyDef { vk: 0x33u64, label: "3" },
+        KeyDef { vk: 0x34u64, label: "4" },
+        KeyDef { vk: 0x35u64, label: "5" },
+        KeyDef { vk: 0x36u64, label: "6" },
+        KeyDef { vk: 0x37u64, label: "7" },
+        KeyDef { vk: 0x38u64, label: "8" },
+        KeyDef { vk: 0x39u64, label: "9" },
+        KeyDef { vk: 0x30u64, label: "0" },
+        KeyDef { vk: 0xBDu64, label: "-" },
+        KeyDef { vk: 0xBBu64, label: "=" },
+        KeyDef { vk: 0x08u64, label: "Backspace", weight: 2.0 },
+    ])
+    // Row 2: QWERTY
+    rows.push([
+        KeyDef { vk: 0x09u64, label: "Tab", weight: 1.5 },
+        KeyDef { vk: 0x51u64, label: "Q" },
+        KeyDef { vk: 0x57u64, label: "W" },
+        KeyDef { vk: 0x45u64, label: "E" },
+        KeyDef { vk: 0x52u64, label: "R" },
+        KeyDef { vk: 0x54u64, label: "T" },
+        KeyDef { vk: 0x59u64, label: "Y" },
+        KeyDef { vk: 0x55u64, label: "U" },
+        KeyDef { vk: 0x49u64, label: "I" },
+        KeyDef { vk: 0x4Fu64, label: "O" },
+        KeyDef { vk: 0x50u64, label: "P" },
+        KeyDef { vk: 0xDBu64, label: "[" },
+        KeyDef { vk: 0xDDu64, label: "]" },
+        KeyDef { vk: 0xDCu64, label: "\\", weight: 1.5 },
+    ])
+    // Row 3: ASDF
+    rows.push([
+        KeyDef { vk: 0x14u64, label: "Caps", weight: 1.8 },
+        KeyDef { vk: 0x41u64, label: "A" },
+        KeyDef { vk: 0x53u64, label: "S" },
+        KeyDef { vk: 0x44u64, label: "D" },
+        KeyDef { vk: 0x46u64, label: "F" },
+        KeyDef { vk: 0x47u64, label: "G" },
+        KeyDef { vk: 0x48u64, label: "H" },
+        KeyDef { vk: 0x4Au64, label: "J" },
+        KeyDef { vk: 0x4Bu64, label: "K" },
+        KeyDef { vk: 0x4Cu64, label: "L" },
+        KeyDef { vk: 0xBAu64, label: ";" },
+        KeyDef { vk: 0xDEu64, label: "'" },
+        KeyDef { vk: 0x0Du64, label: "Enter", weight: 2.2 },
+    ])
+    // Row 4: ZXCV
+    rows.push([
+        KeyDef { vk: 0xA0u64, label: "L-Shift", weight: 2.3 },
+        KeyDef { vk: 0x5Au64, label: "Z" },
+        KeyDef { vk: 0x58u64, label: "X" },
+        KeyDef { vk: 0x43u64, label: "C" },
+        KeyDef { vk: 0x56u64, label: "V" },
+        KeyDef { vk: 0x42u64, label: "B" },
+        KeyDef { vk: 0x4Eu64, label: "N" },
+        KeyDef { vk: 0x4Du64, label: "M" },
+        KeyDef { vk: 0xBCu64, label: "," },
+        KeyDef { vk: 0xBEu64, label: "." },
+        KeyDef { vk: 0xBFu64, label: "/" },
+        KeyDef { vk: 0xA1u64, label: "R-Shift", weight: 2.3 },
+    ])
+    // Row 5: Bottom modifiers + Arrows
+    rows.push([
+        KeyDef { vk: 0xA2u64, label: "Ctrl", weight: 1.3 },
+        KeyDef { vk: 0x5Bu64, label: "Win", weight: 1.2 },
+        KeyDef { vk: 0xA4u64, label: "Alt", weight: 1.2 },
+        KeyDef { vk: 0x20u64, label: "Space", weight: 5.5 },
+        KeyDef { vk: 0xA5u64, label: "R-Alt", weight: 1.2 },
+        KeyDef { vk: 0xA3u64, label: "R-Ctrl", weight: 1.2 },
+        KeyDef { vk: 0x25u64, label: "Left" },
+        KeyDef { vk: 0x26u64, label: "Up" },
+        KeyDef { vk: 0x28u64, label: "Down" },
+        KeyDef { vk: 0x27u64, label: "Right" },
+    ])
+    rows
+}
+
+pub fn count_keyboard_tested(tested: [u8]) -> (u64, u64) {
+    let rows = keyboard_rows()
+    let total: u64 = 0u64
+    let hit: u64 = 0u64
+    for r in 0..rows.len() {
+        for c in 0..rows[r].len() {
+            let vk = rows[r][c].vk
+            total += 1u64
+            if vk < tested.len() && tested[vk] != 0u8 {
+                hit += 1u64
+            }
+        }
+    }
+    (hit, total)
+}
+
+pub fn reset_keyboard_test(mut d: DiagState) {
+    d.kb_held = Vec.filled<u8>(256u64, 0u8)
+    d.kb_prev = Vec.filled<u8>(256u64, 0u8)
+    d.kb_tested = Vec.filled<u8>(256u64, 0u8)
+    d.kb_last_key = "Press any key..."
+    d.kb_last_vk = 0u64
+    d.kb_held_count = 0u64
+    d.kb_max_rollover = 0u64
+    d.kb_total_presses = 0u64
+}
+
+pub fn reset_touchpad_test(mut d: DiagState) {
+    d.tp_inside = false
+    d.tp_has_prev = false
+    d.tp_left_down = false
+    d.tp_right_down = false
+    d.tp_middle_down = false
+    d.tp_left_clicks = 0u64
+    d.tp_right_clicks = 0u64
+    d.tp_middle_clicks = 0u64
+    d.tp_scroll_up = 0u64
+    d.tp_scroll_down = 0u64
+    d.tp_scroll_left = 0u64
+    d.tp_scroll_right = 0u64
+    d.tp_scroll_x = 0.5
+    d.tp_scroll_y = 0.5
+    d.tp_total_dist_px = 0.0
+    d.tp_move_events = 0u64
+    d.tp_trail.clear()
+}
+
+pub fn handle_tp_move(mut d: DiagState, x: f32, y: f32, w: f32, h: f32) {
+    if w <= 1.0 || h <= 1.0 { return }
+    let inside = x >= 0.0 && x <= w && y >= 0.0 && y <= h
+    d.tp_inside = inside
+    if !inside {
+        d.tp_has_prev = false
+        return
+    }
+    let nx = std.num.clamp<f32>(x / w, 0.0, 1.0)
+    let ny = std.num.clamp<f32>(y / h, 0.0, 1.0)
+    d.tp_x = x
+    d.tp_y = y
+    d.tp_nx = nx
+    d.tp_ny = ny
+    if d.tp_has_prev {
+        let dx = (x - d.tp_prev_x).to_f64()
+        let dy = (y - d.tp_prev_y).to_f64()
+        let dist = std.f64.sqrt(dx * dx + dy * dy)
+        if dist >= 0.5 && dist < 800.0 {
+            d.tp_total_dist_px += dist
+            d.tp_move_events += 1u64
+            if d.tp_trail.len() >= 180u64 {
+                let keep = Vec.with_capacity<TouchPt>(180u64)
+                for i in 45u64..d.tp_trail.len() {
+                    keep.push(d.tp_trail[i])
+                }
+                d.tp_trail = keep
+            }
+            d.tp_trail.push(TouchPt { x: nx, y: ny, pressed: d.tp_left_down || d.tp_right_down || d.tp_middle_down })
+        }
+    }
+    d.tp_prev_x = x
+    d.tp_prev_y = y
+    d.tp_has_prev = true
+}
+
+pub fn handle_tp_down(mut d: DiagState, btn: u8, x: f32, y: f32, w: f32, h: f32) {
+    if w <= 1.0 || h <= 1.0 { return }
+    if x < 0.0 || x > w || y < 0.0 || y > h { return }
+    d.tp_inside = true
+    d.tp_x = x
+    d.tp_y = y
+    d.tp_nx = std.num.clamp<f32>(x / w, 0.0, 1.0)
+    d.tp_ny = std.num.clamp<f32>(y / h, 0.0, 1.0)
+    if btn == 0u8 {
+        d.tp_left_down = true
+        d.tp_left_clicks += 1u64
+    } else if btn == 1u8 {
+        d.tp_right_down = true
+        d.tp_right_clicks += 1u64
+    } else {
+        d.tp_middle_down = true
+        d.tp_middle_clicks += 1u64
+    }
+}
+
+pub fn handle_tp_up(mut d: DiagState, btn: u8) {
+    if btn == 0u8 {
+        d.tp_left_down = false
+    } else if btn == 1u8 {
+        d.tp_right_down = false
+    } else {
+        d.tp_middle_down = false
+    }
+}
+
+pub fn handle_tp_wheel(mut d: DiagState, dx: f32, dy: f32) {
+    d.tp_inside = true
+    if dy < -0.05 { d.tp_scroll_up += 1u64 }
+    if dy > 0.05 { d.tp_scroll_down += 1u64 }
+    if dx < -0.05 { d.tp_scroll_left += 1u64 }
+    if dx > 0.05 { d.tp_scroll_right += 1u64 }
+    d.tp_scroll_y = std.num.clamp<f32>(d.tp_scroll_y + dy * 0.004, 0.0, 1.0)
+    d.tp_scroll_x = std.num.clamp<f32>(d.tp_scroll_x + dx * 0.004, 0.0, 1.0)
+}
+
+pub fn handle_tp_leave(mut d: DiagState) {
+    d.tp_inside = false
+    d.tp_has_prev = false
+    d.tp_left_down = false
+    d.tp_right_down = false
+    d.tp_middle_down = false
+}
+
+pub fn step_keyboard_poll(mut d: DiagState, keys: [u8]) {
+    if keys.len() < 256u64 { return }
+    if d.kb_held.len() < 256u64 { d.kb_held = Vec.filled<u8>(256u64, 0u8) }
+    if d.kb_prev.len() < 256u64 { d.kb_prev = Vec.filled<u8>(256u64, 0u8) }
+    if d.kb_tested.len() < 256u64 { d.kb_tested = Vec.filled<u8>(256u64, 0u8) }
+
+    let held_now: u64 = 0u64
+    for vk in 8u64..255u64 {
+        // Skip generic SHIFT/CTRL/ALT (0x10..0x12) from rollover double-counting since L/R variants exist
+        let down = keys[vk] != 0u8
+        let was_down = d.kb_prev[vk] != 0u8
+        d.kb_held[vk] = if down { 1u8 } else { 0u8 }
+        if down {
+            if vk != 0x10u64 && vk != 0x11u64 && vk != 0x12u64 {
+                held_now += 1u64
+            }
+            if !was_down {
+                d.kb_tested[vk] = 1u8
+                if vk != 0x10u64 && vk != 0x11u64 && vk != 0x12u64 {
+                    d.kb_last_vk = vk
+                    d.kb_last_key = vk_name(vk)
+                    d.kb_total_presses += 1u64
+                }
+            }
+        }
+        d.kb_prev[vk] = if down { 1u8 } else { 0u8 }
+    }
+    d.kb_held_count = held_now
+    if held_now > d.kb_max_rollover {
+        d.kb_max_rollover = held_now
+    }
+}
+
+pub fn step_diagnostics_tick(mut d: DiagState, dt_sec: f64, is_diag_tab: bool) needs { HwNative } {
+    // Dead Pixel Auto-Cycle + keyboard navigation in overlay
+    if d.dp_overlay {
+        if d.dp_auto_cycle {
+            d.dp_cycle_acc += dt_sec
+            if d.dp_cycle_acc >= 3.0 {
+                d.dp_cycle_acc = 0.0
+                d.dp_pattern = (d.dp_pattern + 1u64) % 10u64
+            }
+        }
+        let keys = poll_keyboard_bytes()
+        if keys.len() >= 256u64 {
+            // ESC exits overlay cleanly
+            if keys[0x1Bu64] != 0u8 && (d.kb_prev.len() < 256u64 || d.kb_prev[0x1Bu64] == 0u8) {
+                d.dp_overlay = false
+            } else if (keys[0x20u64] != 0u8 || keys[0x27u64] != 0u8) && (d.kb_prev.len() < 256u64 || (d.kb_prev[0x20u64] == 0u8 && d.kb_prev[0x27u64] == 0u8)) {
+                d.dp_pattern = (d.dp_pattern + 1u64) % 10u64
+            } else if keys[0x25u64] != 0u8 && (d.kb_prev.len() < 256u64 || d.kb_prev[0x25u64] == 0u8) {
+                d.dp_pattern = (d.dp_pattern + 9u64) % 10u64
+            }
+            if d.kb_prev.len() >= 256u64 {
+                d.kb_prev[0x1Bu64] = keys[0x1Bu64]
+                d.kb_prev[0x20u64] = keys[0x20u64]
+                d.kb_prev[0x27u64] = keys[0x27u64]
+                d.kb_prev[0x25u64] = keys[0x25u64]
+            }
+        }
+        return
+    }
+
+    if !is_diag_tab { return }
+
+    if d.sub_tab == 1u64 {
+        d.rf_anim_sec += dt_sec
+        d.rf_poll = poll_refresh_probe()
+    } else if d.sub_tab == 2u64 {
+        if d.cam_poll.running {
+            d.cam_poll = poll_camera_status()
+        }
+    } else if d.sub_tab == 3u64 {
+        let keys = poll_keyboard_bytes()
+        step_keyboard_poll(mut d, keys.view_of())
+    } else if d.sub_tab == 5u64 {
+        if d.mic_poll.running || d.mic_poll.playing {
+            d.mic_poll = poll_mic_status()
+        }
+    } else if d.sub_tab == 6u64 {
+        d.spk_poll = poll_spk_status()
+    }
+}
