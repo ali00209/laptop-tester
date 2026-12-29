@@ -88,7 +88,7 @@ test "json_escape and html report generation" {
             BatteryPoint { t_sec: 300.0, ts: "22:35:00", level_pct: 45.0, capacity_mwh: 27000u64, rate_w: 35.5, voltage_mv: 16050u64, state: "Charging" },
         ]
     }
-    let html = build_html_report(specs, bat, phases.view_of(), samples.view_of(), bt)
+    let html = build_html_report(specs, bat, phases.view_of(), samples.view_of(), bt, OemMatchResult {})
     assert html.contains("<!DOCTYPE html>")
     assert html.contains("TEST-BOX")
     assert html.contains("820.5")
@@ -199,4 +199,166 @@ test "parse_hwinfo_launch_text handles all launch states" {
     assert nf.status is .NotFound
     assert !nf.installed
     assert nf.message.contains("not found")
+}
+
+test "analyze_battery_verdict classifies healthy pass, slow-charge warn, and cliff/sag fail" {
+    let healthy_bat = BatteryInfo {
+        present: true
+        design_capacity_mwh: 68000u64
+        full_charge_mwh: 60000u64
+        health_pct: 88.2
+        wear_pct: 11.8
+        health_grade: "Good"
+    }
+    let chg_live = BatteryLive {
+        present: true
+        ac_online: true
+        charging: true
+        level_pct: 52.0
+        voltage_mv: 16200u64
+        rate_w: 36.0
+        has_rate: true
+    }
+    let chg_ok = BatteryTestSession {
+        running: true
+        mode: .Charging
+        elapsed_sec: 120.0
+        start_pct: 50.0
+        current_pct: 52.0
+        rate_pct_per_hr: 60.0
+        avg_rate_w: 36.0
+        rate_w_samples: 10u64
+        est_time_to_full_sec: 2880
+        points: [
+            BatteryPoint { t_sec: 0.0, ts: "10:00:00", level_pct: 50.0, capacity_mwh: 30000u64, rate_w: 36.0, voltage_mv: 16050u64, state: "Charging" },
+            BatteryPoint { t_sec: 60.0, ts: "10:01:00", level_pct: 51.0, capacity_mwh: 30600u64, rate_w: 36.2, voltage_mv: 16120u64, state: "Charging" },
+            BatteryPoint { t_sec: 120.0, ts: "10:02:00", level_pct: 52.0, capacity_mwh: 31200u64, rate_w: 35.8, voltage_mv: 16200u64, state: "Charging" },
+        ]
+    }
+    let cat = parse_oem_catalog_text(default_oem_catalog_text())
+    let bat68 = BatteryInfo {
+        present: true
+        design_capacity_mwh: 68000u64
+        full_charge_mwh: 60000u64
+        design_voltage_mv: 15200u64
+        health_pct: 88.2
+        wear_pct: 11.8
+        health_grade: "Good"
+    }
+    let oem_ok = match_oem_battery("Latitude 5411", bat68, cat.view_of(), 0.0)
+    assert oem_ok.matched
+    assert oem_ok.oem_wh == 68.0
+    assert oem_ok.oem_v == 15.2
+
+    let v_pass = analyze_battery_verdict(bat68, chg_live, chg_ok, oem_ok)
+    assert v_pass.overall is .Pass
+    assert v_pass.checks.len() == 7u64
+
+    // Tampered BMS DesignCapacity: 15.2V 4-cell Latitude 5411 flashed down to 42Wh -> still matches 68Wh 4S OEM -> FAIL!
+    let tampered_bat = BatteryInfo {
+        present: true
+        design_capacity_mwh: 42000u64
+        full_charge_mwh: 42000u64
+        design_voltage_mv: 15200u64
+        health_pct: 100.0
+        wear_pct: 0.0
+        health_grade: "Excellent"
+    }
+    let oem_tamp = match_oem_battery("Latitude 5411", tampered_bat, cat.view_of(), 0.0)
+    assert oem_tamp.matched
+    assert oem_tamp.oem_wh == 68.0
+    let v_tamp = analyze_battery_verdict(tampered_bat, chg_live, chg_ok, oem_tamp)
+    assert v_tamp.overall is .Fail
+
+    // Real energy integration -> true capacity verification
+    // 6.0 Wh delivered over 10% drop -> 60.0 Wh true capacity (matches 60,000 mWh BMS)
+    let tc = compute_true_capacity_wh(6.0, 80.0, 70.0)
+    assert tc > 59.5 && tc < 60.5
+
+    // Spoofed/inflated BMS check: BMS claims 60 Wh full, but only 3.0 Wh delivered across 10% drop -> 30 Wh (50% of BMS) -> FAIL
+    let spoof_live = BatteryLive {
+        present: true
+        ac_online: false
+        discharging: true
+        level_pct: 70.0
+        voltage_mv: 15200u64
+        rate_w: -12.0
+        has_rate: true
+    }
+    let spoof_sess = BatteryTestSession {
+        running: true
+        mode: .DischargingIdle
+        elapsed_sec: 900.0
+        start_pct: 80.0
+        current_pct: 70.0
+        rate_pct_per_hr: -40.0
+        avg_rate_w: -12.0
+        rate_w_samples: 30u64
+        est_full_runtime_sec: 9000
+        integrated_wh: 3.0
+        est_true_full_wh: 30.0
+        points: [
+            BatteryPoint { t_sec: 0.0, ts: "10:00:00", level_pct: 80.0, capacity_mwh: 48000u64, rate_w: -12.0, voltage_mv: 15600u64, state: "Discharging" },
+            BatteryPoint { t_sec: 450.0, ts: "10:07:30", level_pct: 75.0, capacity_mwh: 45000u64, rate_w: -12.0, voltage_mv: 15400u64, state: "Discharging" },
+            BatteryPoint { t_sec: 900.0, ts: "10:15:00", level_pct: 70.0, capacity_mwh: 42000u64, rate_w: -12.0, voltage_mv: 15200u64, state: "Discharging" },
+        ]
+    }
+    let v_spoof = analyze_battery_verdict(healthy_bat, spoof_live, spoof_sess, oem_ok)
+    assert v_spoof.overall is .Fail
+
+    // Discharge with sudden 8% cliff and 1.8V voltage sag -> FAIL
+    let dcg_live = BatteryLive {
+        present: true
+        ac_online: false
+        discharging: true
+        level_pct: 42.0
+        voltage_mv: 13800u64
+        rate_w: -35.0
+        has_rate: true
+    }
+    let dcg_bad = BatteryTestSession {
+        running: true
+        mode: .DischargingLoad
+        elapsed_sec: 30.0
+        start_pct: 50.0
+        current_pct: 42.0
+        rate_pct_per_hr: -960.0
+        avg_rate_w: -35.0
+        rate_w_samples: 10u64
+        est_full_runtime_sec: 375
+        points: [
+            BatteryPoint { t_sec: 0.0, ts: "10:00:00", level_pct: 50.0, capacity_mwh: 30000u64, rate_w: -35.0, voltage_mv: 15600u64, state: "Discharging" },
+            BatteryPoint { t_sec: 30.0, ts: "10:00:30", level_pct: 42.0, capacity_mwh: 25200u64, rate_w: -35.0, voltage_mv: 13800u64, state: "Discharging" },
+        ]
+    }
+    let v_fail = analyze_battery_verdict(healthy_bat, dcg_live, dcg_bad, OemMatchResult {})
+    assert v_fail.overall is .Fail
+
+    // Slow charging below 80% (< 10 W) -> WARN
+    let slow_live = BatteryLive {
+        present: true
+        ac_online: true
+        charging: true
+        level_pct: 40.5
+        voltage_mv: 15800u64
+        rate_w: 5.0
+        has_rate: true
+    }
+    let slow_chg = BatteryTestSession {
+        running: true
+        mode: .Charging
+        elapsed_sec: 60.0
+        start_pct: 40.0
+        current_pct: 40.5
+        rate_pct_per_hr: 8.0
+        avg_rate_w: 5.0
+        rate_w_samples: 10u64
+        est_time_to_full_sec: 27000
+        points: [
+            BatteryPoint { t_sec: 0.0, ts: "10:00:00", level_pct: 40.0, capacity_mwh: 24000u64, rate_w: 5.0, voltage_mv: 15780u64, state: "Charging" },
+            BatteryPoint { t_sec: 60.0, ts: "10:01:00", level_pct: 40.5, capacity_mwh: 24300u64, rate_w: 5.0, voltage_mv: 15800u64, state: "Charging" },
+        ]
+    }
+    let v_warn = analyze_battery_verdict(healthy_bat, slow_live, slow_chg, OemMatchResult {})
+    assert v_warn.overall is .Warn
 }

@@ -49,13 +49,63 @@ pub fn main() -> u8 {
                         s.active_tab = idx
                     }
                     Msg.SelectSensorFilter { idx } => s.sensor_filter = idx
-                    Msg.StartSuite { preset } => begin_suite(mut s, preset)
+                    Msg.RequestStartSuite { preset } => {
+                        if !s.running && !s.bat_test.running {
+                            s.confirm_preset = .Some(preset)
+                        }
+                    }
+                    Msg.ConfirmStartSuite => {
+                        if s.confirm_preset is .Some(preset) {
+                            s.confirm_preset = .None
+                            begin_suite(mut s, preset)
+                        }
+                    }
+                    Msg.CancelStartSuite => s.confirm_preset = .None
                     Msg.StopSuite => stop_suite(mut s)
                     Msg.SetBatteryMode { mode } => set_battery_mode(mut s, mode)
                     Msg.SetBatteryInterval { sec } => set_battery_interval(mut s, sec)
                     Msg.StartBatteryTest => start_battery_test(mut s)
                     Msg.StopBatteryTest => stop_battery_test(mut s, "Stopped by user")
                     Msg.ClearBatteryTest => clear_battery_test(mut s)
+                    Msg.SetOemWh { wh_x10 } => {
+                        s.oem_manual_wh = wh_x10.to_f64() / 10.0
+                        refresh_oem_match(mut s)
+                    }
+                    Msg.StepOemWh { delta_x10 } => {
+                        let base = if s.oem_manual_wh >= 10.0 {
+                            s.oem_manual_wh
+                        } else if s.oem_match.matched && s.oem_match.oem_wh >= 10.0 {
+                            s.oem_match.oem_wh
+                        } else {
+                            68.0
+                        }
+                        let next = std.num.clamp<f64>(base + delta_x10.to_f64() / 10.0, 15.0, 150.0)
+                        s.oem_manual_wh = next
+                        refresh_oem_match(mut s)
+                    }
+                    Msg.ReloadOemCatalog => {
+                        let (cat, src) = load_oem_catalog()
+                        s.oem_catalog = move cat
+                        s.oem_catalog_source = src
+                        refresh_oem_match(mut s)
+                    }
+                    Msg.BatOvDragStart => {
+                        if !s.bat_ov_placed {
+                            s.bat_ov_x = std.num.clamp<f32>(s.win_w - 344.0, 8.0, std.num.max<f32>(8.0, s.win_w - 332.0))
+                            s.bat_ov_y = std.num.clamp<f32>(s.win_h - 236.0, 46.0, std.num.max<f32>(46.0, s.win_h - 200.0))
+                            s.bat_ov_placed = true
+                        }
+                        s.bat_ov_drag_ox = s.bat_ov_x
+                        s.bat_ov_drag_oy = s.bat_ov_y
+                    }
+                    Msg.BatOvDragMove { dx, dy } => {
+                        let max_x = std.num.max<f32>(8.0, s.win_w - 332.0)
+                        let max_y = std.num.max<f32>(46.0, s.win_h - 200.0)
+                        s.bat_ov_x = std.num.clamp<f32>(s.bat_ov_drag_ox + dx, 8.0, max_x)
+                        s.bat_ov_y = std.num.clamp<f32>(s.bat_ov_drag_oy + dy, 46.0, max_y)
+                        s.bat_ov_placed = true
+                    }
+                    Msg.BatOvOpenTab => s.active_tab = 2u64
                     Msg.SelectDiagSubTab { idx } => {
                         if s.diag.sub_tab == 1u64 && idx != 1u64 {
                             stop_refresh_probe()
@@ -215,7 +265,7 @@ pub fn main() -> u8 {
             let host = runner.window_handle(ui.app.MAIN)
             if host != 0u64 {
                 if !state.titlebar_configured {
-                    let _ = configure_custom_titlebar(host, 40.0, state.win_w, 386.0)
+                    let _ = configure_custom_titlebar(host, 40.0, state.win_w, 446.0)
                     state.titlebar_configured = true
                 }
                 if state.pending_win_min {

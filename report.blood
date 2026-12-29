@@ -50,6 +50,7 @@ pub fn build_telemetry_json(
     phases: [PhaseRecord],
     samples: [TelemetrySample],
     bat_test: BatteryTestSession,
+    oem: OemMatchResult,
 ) -> str {
     let b = std.bytes.Bytes.with_capacity(32768u64)
     b.push_str("{\"SystemSpecs\":{")
@@ -216,6 +217,8 @@ pub fn build_telemetry_json(
     push_kv_num(mut b, "EstRemainingSec", "${bat_test.est_remaining_sec}", true)
     push_kv_num(mut b, "EstFullRuntimeSec", "${bat_test.est_full_runtime_sec}", true)
     push_kv_num(mut b, "EstTimeToFullSec", "${bat_test.est_time_to_full_sec}", true)
+    push_kv_num(mut b, "IntegratedWh", fmt_f64_2(bat_test.integrated_wh), true)
+    push_kv_num(mut b, "EstTrueFullWh", fmt_f64_1(bat_test.est_true_full_wh), true)
     b.push_str(",\"Points\":[")
     for i in 0..bat_test.points.len() {
         let pt = bat_test.points[i]
@@ -230,7 +233,32 @@ pub fn build_telemetry_json(
         push_kv_str(mut b, "state", pt.state, true)
         b.push_str("}")
     }
-    b.push_str("]}}")
+    b.push_str("],\"Verdict\":{")
+    let live_snap = BatteryLive {
+        present: bat.present || bat_test.points.len() > 0u64
+        ac_online: bat_test.mode is .Charging
+        charging: bat_test.mode is .Charging
+        discharging: !(bat_test.mode is .Charging)
+        level_pct: bat_test.current_pct
+        rate_w: bat_test.avg_rate_w
+        has_rate: bat_test.rate_w_samples > 0u64
+    }
+    let bv = analyze_battery_verdict(bat, live_snap, bat_test, oem)
+    push_kv_str(mut b, "Overall", verdict_grade_label(bv.overall), false)
+    push_kv_str(mut b, "Headline", bv.headline, true)
+    push_kv_str(mut b, "Summary", bv.summary, true)
+    b.push_str(",\"Checks\":[")
+    for i in 0..bv.checks.len() {
+        let ck = bv.checks[i]
+        if i > 0u64 { b.push_byte(',') }
+        b.push_str("{")
+        push_kv_str(mut b, "Name", ck.name, false)
+        push_kv_str(mut b, "Grade", verdict_grade_label(ck.grade), true)
+        push_kv_str(mut b, "Reading", ck.reading, true)
+        push_kv_str(mut b, "Detail", ck.detail, true)
+        b.push_str("}")
+    }
+    b.push_str("]}}}")
     b.to_str() ?? "{}"
 }
 
@@ -240,8 +268,9 @@ pub fn build_html_report(
     phases: [PhaseRecord],
     samples: [TelemetrySample],
     bat_test: BatteryTestSession,
+    oem: OemMatchResult,
 ) -> str {
-    let data_json = build_telemetry_json(specs, bat, phases, samples, bat_test)
+    let data_json = build_telemetry_json(specs, bat, phases, samples, bat_test, oem)
     let b = std.bytes.Bytes.with_capacity(data_json.len() + 24576u64)
     b.push_str(HTML_HEAD)
     b.push_str(data_json)
@@ -345,6 +374,7 @@ priv const HTML_HEAD: str = r##"<!DOCTYPE html>
   <div id="batteryTestSection" style="display:none;">
     <div class="section-title"><span class="dot"></span>Battery Charge / Discharge Test — Level Over Time</div>
     <div class="kpi-grid" id="batTestKpis" style="margin-bottom:14px;"></div>
+    <div class="card" id="batVerdictCard" style="margin-bottom:14px;"></div>
     <div class="card" style="margin-bottom:14px;">
       <div class="card-head"><h3 id="batChartTitle">Battery Level Over Time (%)</h3><span class="hint">Hover for exact interval reading</span></div>
       <div class="legend" id="legBat"></div>
@@ -561,9 +591,20 @@ priv const HTML_TAIL: str = r##";
       { label: "Started At", val: bt.StartedAt || "-", detail: `Start Level ${bt.StartPct}%`, color: "var(--accent)" },
       { label: "Elapsed Time", val: fmtHms(bt.ElapsedSec), detail: `${bt.Points.length} intervals (${bt.IntervalSec}s)`, color: "var(--cyan)" },
       { label: "Current Level", val: `${bt.CurrentPct}%`, detail: `Delta ${delta >= 0 ? "+" : ""}${delta}% (${bt.RatePctPerHr}%/hr)`, color: bt.IsCharging ? "var(--green)" : "var(--amber)" },
-      { label: bt.IsCharging ? "Est. Time to 100%" : "Est. Runtime", val: bt.IsCharging ? fmtRt(bt.EstTimeToFullSec) : fmtRt(bt.EstRemainingSec), detail: bt.IsCharging ? `Avg ${bt.AvgRateW} W` : `100%->0%: ${fmtRt(bt.EstFullRuntimeSec)}`, color: "var(--purple)" }
+      { label: bt.IsCharging ? "Est. Time to 100%" : "Est. Runtime", val: bt.IsCharging ? fmtRt(bt.EstTimeToFullSec) : fmtRt(bt.EstRemainingSec), detail: bt.IsCharging ? `Avg ${bt.AvgRateW} W` : `100%->0%: ${fmtRt(bt.EstFullRuntimeSec)}`, color: "var(--purple)" },
+      { label: "Measured Energy (Wh)", val: `${(bt.IntegratedWh || 0).toFixed(2)} Wh`, detail: bt.EstTrueFullWh > 0 ? `Est. True Pack: ${bt.EstTrueFullWh.toFixed(1)} Wh` : "Waiting for >= 1.5% delta", color: "var(--sky)" }
     ];
     document.getElementById("batTestKpis").innerHTML = bkpis.map(k => `<div class="kpi" style="--kpi-color:${k.color}"><div class="label">${k.label}</div><div class="val">${k.val}</div><div class="detail">${k.detail}</div></div>`).join("");
+    const bv = bt.Verdict;
+    if (bv && bv.Checks) {
+      const clsOf = g => g === "PASS" ? "ok" : (g === "FAIL" ? "danger" : (g === "WARN" ? "warn" : "info"));
+      document.getElementById("batVerdictCard").innerHTML = `
+        <div class="card-head"><h3>${bv.Headline}</h3><span class="badge ${clsOf(bv.Overall)}">VERDICT: ${bv.Overall}</span></div>
+        <div style="color:var(--muted);font-size:0.84rem;margin-bottom:10px;">${bv.Summary}</div>
+        <div class="table-wrap"><table><thead><tr><th>Status</th><th>Check</th><th>Measured</th><th>Assessment</th></tr></thead><tbody>
+        ${bv.Checks.map(c => `<tr><td><span class="badge ${clsOf(c.Grade)}">${c.Grade}</span></td><td><strong>${c.Name}</strong></td><td>${c.Reading}</td><td>${c.Detail}</td></tr>`).join("")}
+        </tbody></table></div>`;
+    }
     const bpts = bt.Points;
     const cv = document.getElementById("chartBat"), lg = document.getElementById("legBat");
     const col = bt.IsCharging ? "#22c55e" : "#f59e0b";

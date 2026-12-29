@@ -91,13 +91,13 @@ pub enum SharpTone {
     Accent
 }
 
-@derive(Copy)
 pub struct SharpBtnSpec {
     pub kind: SharpBtnKind = .Secondary
     pub state: SharpBtnState = .Enabled
     pub size: SharpBtnSize = .Md
     pub fill: bool = false
     pub fixed_w: f32 = 0.0
+    pub icon: str = ""
 }
 
 pub fn sharp_card_style(mut v: ui.View<Msg>) -> ui.StyleId {
@@ -117,10 +117,10 @@ pub fn sharp_button(
     spec: SharpBtnSpec,
     move msg: Msg,
 ) {
-    let (h, font_pt, pad) = match spec.size {
-        SharpBtnSize.Sm => (28.0f32, 11.5f32, ui.Insets.xy(10.0, 4.0))
-        SharpBtnSize.Md => (34.0f32, 12.5f32, ui.Insets.xy(14.0, 6.0))
-        SharpBtnSize.Lg => (42.0f32, 13.5f32, ui.Insets.xy(16.0, 9.0))
+    let (h, font_pt, ic_box, ic_pt, pad) = match spec.size {
+        SharpBtnSize.Sm => (28.0f32, 11.5f32, 14.0f32, 11.5f32, ui.Insets.xy(9.0, 4.0))
+        SharpBtnSize.Md => (34.0f32, 12.5f32, 15.0f32, 12.5f32, ui.Insets.xy(12.0, 6.0))
+        SharpBtnSize.Lg => (42.0f32, 13.5f32, 16.0f32, 13.5f32, ui.Insets.xy(14.0, 8.0))
     }
     let w: ui.Sizing = if spec.fixed_w > 0.0 {
         .Fixed { pt: spec.fixed_w }
@@ -140,14 +140,19 @@ pub fn sharp_button(
             pad
             opacity: 1.0
         })
-        v.row(key, ui.Box { w, h: .Fixed { pt: h }, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.row(key, ui.Box { w, h: .Fixed { pt: h }, gap: 6.0, align: .Center, justify: .Center, style: st }) { mut v =>
             v.describe(ui.DISABLED, "")
-            let tx_st = v.style(ui.Style {
-                font: ui.Font.aligned(font_pt, ui.FACE_MEDIUM, .Center)
-                color: .Some(p_disabled_fg())
-                opacity: 1.0
-            })
-            v.text("lbl", label, tx_st)
+            if !spec.icon.is_empty() {
+                v.system_symbol("ic", spec.icon, ic_box, ic_pt, 1u8, .Color { color: p_disabled_fg() })
+            }
+            if !label.is_empty() {
+                let tx_st = v.style(ui.Style {
+                    font: ui.Font.aligned(font_pt, ui.FACE_MEDIUM, .Center)
+                    color: .Some(p_disabled_fg())
+                    opacity: 1.0
+                })
+                v.text("lbl", label, tx_st)
+            }
         }
         return
     }
@@ -163,18 +168,29 @@ pub fn sharp_button(
     }
     let face = if spec.state is .Selected || spec.kind is .Primary { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }
     let st = v.style(ui.Style {
-        font: ui.Font.aligned(font_pt, face, .Center)
         bg: .Some(bg)
         hover_bg: .Some(hover)
         pressed_bg: .Some(pressed)
-        color: .Some(fg)
         border: .Some(border)
         border_w: bw
         radius: 0.0
         pad
         opacity: 1.0
     })
-    v.button_box(key, label, w, .Fixed { pt: h }, st, move msg)
+    v.row(key, ui.Box { w, h: .Fixed { pt: h }, gap: 6.0, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        if !spec.icon.is_empty() {
+            v.system_symbol("ic", spec.icon, ic_box, ic_pt, 1u8, .Color { color: fg })
+        }
+        if !label.is_empty() {
+            let tx_st = v.style(ui.Style {
+                font: ui.Font.aligned(font_pt, face, .Center)
+                color: .Some(fg)
+                opacity: 1.0
+            })
+            v.text("lbl", label, tx_st)
+        }
+    }
 }
 
 pub fn sharp_badge(mut v: ui.View<Msg>, key: str, label: str, tone: SharpTone) {
@@ -264,9 +280,10 @@ pub fn sharp_callout(mut v: ui.View<Msg>, key: str, tone: SharpTone, title: str,
 }
 
 pub fn sharp_toggle(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
-    let tag = if on { "[ON]  $label" } else { "[OFF] $label" }
+    let tag = if on { "ON: $label" } else { "OFF: $label" }
     let state: SharpBtnState = if on { .Selected } else { .Enabled }
-    sharp_button(mut v, key, tag, SharpBtnSpec { kind: .Secondary, state, size: .Sm }, move msg)
+    let icon = if on { "checkmark" } else { "minus" }
+    sharp_button(mut v, key, tag, SharpBtnSpec { kind: .Secondary, state, size: .Sm, icon }, move msg)
 }
 
 @inline
@@ -282,6 +299,26 @@ pub fn sharp_tabs(
             let state: SharpBtnState = if i == active { .Selected } else { .Enabled }
             v.col_ix(i, ui.Box { w: .Hug, h: .Hug }) { mut v =>
                 sharp_button(mut v, "t", labels[i], SharpBtnSpec { kind: .Secondary, state, size: .Sm }, pick(i))
+            }
+        }
+    }
+}
+
+@inline
+pub fn sharp_tabs_icons(
+    mut v: ui.View<Msg>,
+    key: str,
+    labels: [str],
+    icons: [str],
+    active: u64,
+    pick: |u64| -> Msg,
+) {
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+        for i in 0..labels.len() {
+            let state: SharpBtnState = if i == active { .Selected } else { .Enabled }
+            let ic = if i < icons.len() { icons[i].clone() } else { "" }
+            v.col_ix(i, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                sharp_button(mut v, "t", labels[i], SharpBtnSpec { kind: .Secondary, state, size: .Sm, icon: ic }, pick(i))
             }
         }
     }

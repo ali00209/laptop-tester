@@ -3063,6 +3063,62 @@ static int find_hwinfo_exe(char *out_path, size_t out_sz) {
     return 0;
 }
 
+static BOOL CALLBACK minimize_hwinfo_win_cb(HWND hwnd, LPARAM lp) {
+    DWORD target_pid = (DWORD)lp;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid == target_pid && IsWindowVisible(hwnd)) {
+        char title[256] = "";
+        GetWindowTextA(hwnd, title, (int)sizeof(title));
+        /* Minimize Sensors window or main HWiNFO window, never a small modal/dialog */
+        if (strstr(title, "Sensor") != NULL || hwinfo_sm2_available()) {
+            ShowWindow(hwnd, SW_MINIMIZE);
+        }
+    }
+    return TRUE;
+}
+
+static void minimize_all_hwinfo_windows(void) {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return;
+    PROCESSENTRY32W pe;
+    ZeroMemory(&pe, sizeof(pe));
+    pe.dwSize = sizeof(pe);
+    if (Process32FirstW(snap, &pe)) {
+        do {
+            if (_wcsicmp(pe.szExeFile, L"HWiNFO64.EXE") == 0 || _wcsicmp(pe.szExeFile, L"HWiNFO32.EXE") == 0) {
+                EnumWindows(minimize_hwinfo_win_cb, (LPARAM)pe.th32ProcessID);
+            }
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+}
+
+static void configure_hwinfo_sensors_bg_prefs(const char *exe_path) {
+    /* Best-effort: ensure Sensors-only, Shared Memory (SM2), and start-minimized flags */
+    HKEY hk = NULL;
+    if (RegCreateKeyExA(HKEY_CURRENT_USER, "Software\\HWiNFO64\\Settings", 0, NULL, 0, KEY_SET_VALUE, NULL, &hk, NULL) == ERROR_SUCCESS && hk) {
+        DWORD one = 1u;
+        (void)RegSetValueExA(hk, "SensorsOnly", 0, REG_DWORD, (const BYTE *)&one, sizeof(one));
+        (void)RegSetValueExA(hk, "SensorsSM", 0, REG_DWORD, (const BYTE *)&one, sizeof(one));
+        (void)RegSetValueExA(hk, "MinimizeSensorsOnStart", 0, REG_DWORD, (const BYTE *)&one, sizeof(one));
+        (void)RegSetValueExA(hk, "MinimizeMainOnStart", 0, REG_DWORD, (const BYTE *)&one, sizeof(one));
+        RegCloseKey(hk);
+    }
+    if (exe_path && exe_path[0]) {
+        char ini_path[560];
+        snprintf(ini_path, sizeof(ini_path), "%s", exe_path);
+        char *slash = strrchr(ini_path, '\\');
+        if (slash) {
+            snprintf(slash + 1, sizeof(ini_path) - (size_t)(slash + 1 - ini_path), "HWiNFO64.INI");
+            (void)WritePrivateProfileStringA("Settings", "SensorsOnly", "1", ini_path);
+            (void)WritePrivateProfileStringA("Settings", "SensorsSM", "1", ini_path);
+            (void)WritePrivateProfileStringA("Settings", "MinimizeSensorsOnStart", "1", ini_path);
+            (void)WritePrivateProfileStringA("Settings", "MinimizeMainOnStart", "1", ini_path);
+        }
+    }
+}
+
 uint64_t hw_stress_ensure_hwinfo(int32_t auto_launch, uint8_t *buf, size_t cap) {
     char exe_path[512] = "";
     int installed = find_hwinfo_exe(exe_path, sizeof(exe_path));
@@ -3084,6 +3140,8 @@ uint64_t hw_stress_ensure_hwinfo(int32_t auto_launch, uint8_t *buf, size_t cap) 
 
     int running = hwinfo_process_running();
     if (!running && auto_launch) {
+        configure_hwinfo_sensors_bg_prefs(exe_path);
+
         char dir[512];
         snprintf(dir, sizeof(dir), "%s", exe_path);
         char *slash = strrchr(dir, '\\');
@@ -3092,22 +3150,26 @@ uint64_t hw_stress_ensure_hwinfo(int32_t auto_launch, uint8_t *buf, size_t cap) 
         WCHAR w_exe[512], w_dir[512];
         MultiByteToWideChar(CP_UTF8, 0, exe_path, -1, w_exe, 512);
         MultiByteToWideChar(CP_UTF8, 0, dir, -1, w_dir, 512);
+        /* Launch HWiNFO64 without CLI args (CLI flags are Pro-only); Sensors-only & minimized are configured via INI/registry + window minimize */
         HINSTANCE r = ShellExecuteW(NULL, L"open", w_exe, NULL, w_dir, SW_SHOWMINNOACTIVE);
         if ((intptr_t)r > 32) {
-            /* Wait up to 3.5 seconds for Shared Memory SM2 to initialize */
-            for (int w = 0; w < 14; w++) {
+            /* Wait up to 4.5 seconds for Shared Memory SM2 to initialize while keeping it minimized in background */
+            for (int w = 0; w < 18; w++) {
                 Sleep(250);
+                minimize_all_hwinfo_windows();
                 if (hwinfo_sm2_available()) {
+                    Sleep(150);
+                    minimize_all_hwinfo_windows();
                     char tmp[768];
                     snprintf(tmp, sizeof(tmp),
-                        "status=connected\ninstalled=1\npath=%s\nmsg=HWiNFO64 Sensors auto-launched and Shared Memory (SM2) connected.\n",
+                        "status=connected\ninstalled=1\npath=%s\nmsg=HWiNFO64 Sensors auto-started in background and Shared Memory (SM2) connected.\n",
                         exe_path);
                     return (uint64_t)append_str(buf, cap, 0, tmp);
                 }
             }
             char tmp[768];
             snprintf(tmp, sizeof(tmp),
-                "status=no_sm2\ninstalled=1\npath=%s\nmsg=WARNING: HWiNFO64 was launched (%s), but Shared Memory (SM2) is not active yet. Accept any UAC prompt and verify Sensors -> Settings -> Shared Memory Support is checked.\n",
+                "status=no_sm2\ninstalled=1\npath=%s\nmsg=WARNING: HWiNFO64 was started in background (%s), but Shared Memory (SM2) is not active yet. Accept any UAC prompt and verify Sensors -> Settings -> Shared Memory Support is checked.\n",
                 exe_path, exe_path);
             return (uint64_t)append_str(buf, cap, 0, tmp);
         } else {

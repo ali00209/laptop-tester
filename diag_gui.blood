@@ -34,10 +34,10 @@ pub fn draw_dead_pixel_overlay(s: AppState, mut v: ui.View<Msg>) {
                     v.text("t", "Dead Pixel Test — ${dead_pixel_pattern_name(pat)} (${pat + 1u64}/10)", t_st)
                     v.text("h", "Click anywhere or press Space / Right Arrow for next color  |  ESC to exit", h_st)
                     v.row("dp_hud_btns", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }) { mut v =>
-                        sharp_button(mut v, "prev", "Prev", SharpBtnSpec { kind: .Secondary, state: .Enabled, size: .Sm }, Msg.DpPrevPattern)
-                        sharp_button(mut v, "next", "Next Color", SharpBtnSpec { kind: .Primary, state: .Enabled, size: .Sm }, Msg.DpNextPattern)
-                        sharp_button(mut v, "hide", "Hide HUD", SharpBtnSpec { kind: .Secondary, state: .Enabled, size: .Sm }, Msg.DpToggleHud)
-                        sharp_button(mut v, "exit", "Exit Test (ESC)", SharpBtnSpec { kind: .Danger, state: .Enabled, size: .Sm }, Msg.DpToggleOverlay)
+                        sharp_button(mut v, "prev", "Prev", SharpBtnSpec { kind: .Secondary, state: .Enabled, size: .Sm, icon: "chevron.left" }, Msg.DpPrevPattern)
+                        sharp_button(mut v, "next", "Next Color", SharpBtnSpec { kind: .Primary, state: .Enabled, size: .Sm, icon: "chevron.right" }, Msg.DpNextPattern)
+                        sharp_button(mut v, "hide", "Hide HUD", SharpBtnSpec { kind: .Secondary, state: .Enabled, size: .Sm, icon: "eye.slash" }, Msg.DpToggleHud)
+                        sharp_button(mut v, "exit", "Exit Test (ESC)", SharpBtnSpec { kind: .Danger, state: .Enabled, size: .Sm, icon: "xmark" }, Msg.DpToggleOverlay)
                     }
                 }
             }
@@ -58,7 +58,7 @@ priv fn draw_dead_pixel_panel(s: AppState, mut v: ui.View<Msg>) {
                 v.text("sub", "Launch full-window or fullscreen solid color fills to spot dead (always black), hot (always white), or stuck (R/G/B) subpixels.", sub_st)
             }
             v.row("dp_acts", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                sharp_button(mut v, "dp_launch", "Launch Full-Window Test", SharpBtnSpec { kind: .Primary, state: .Enabled, size: .Md }, Msg.DpToggleOverlay)
+                sharp_button(mut v, "dp_launch", "Launch Full-Window Test", SharpBtnSpec { kind: .Primary, state: .Enabled, size: .Md, icon: "display" }, Msg.DpToggleOverlay)
             }
         }
 
@@ -71,8 +71,8 @@ priv fn draw_dead_pixel_panel(s: AppState, mut v: ui.View<Msg>) {
             v.row("dp_vbtns", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }) { mut v =>
                 let pass_st: SharpBtnState = if d.dp_verdict == "PASS (0 Defects)" { .Selected } else { .Enabled }
                 let fail_st: SharpBtnState = if d.dp_verdict == "Defect Found" { .Selected } else { .Enabled }
-                sharp_button(mut v, "dp_pass", "Mark Pass", SharpBtnSpec { kind: .Secondary, state: pass_st, size: .Sm }, Msg.DpSetVerdict { pass: true })
-                sharp_button(mut v, "dp_fail", "Mark Defect Found", SharpBtnSpec { kind: .Danger, state: fail_st, size: .Sm }, Msg.DpSetVerdict { pass: false })
+                sharp_button(mut v, "dp_pass", "Mark Pass", SharpBtnSpec { kind: .Secondary, state: pass_st, size: .Sm, icon: "checkmark" }, Msg.DpSetVerdict { pass: true })
+                sharp_button(mut v, "dp_fail", "Mark Defect Found", SharpBtnSpec { kind: .Danger, state: fail_st, size: .Sm, icon: "xmark" }, Msg.DpSetVerdict { pass: false })
             }
         }
 
@@ -123,8 +123,8 @@ priv fn draw_refresh_rate_panel(s: AppState, mut v: ui.View<Msg>) {
                 v.text("sub", "${disp.monitor}  |  ${disp.width}x${disp.height} @ ${disp.hz} Hz (${disp.bpp}-bit)  |  DWM Exact: ${fmt_f64_2(disp.dwm_hz)} Hz", sub_st)
             }
             v.row("rf_btns", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                sharp_button(mut v, "rf_go", "Start VSync Probe", SharpBtnSpec { kind: .Primary, state: if rf.running { .Disabled } else { .Enabled }, size: .Md }, Msg.RfStartProbe)
-                sharp_button(mut v, "rf_stop", "Stop Probe", SharpBtnSpec { kind: .Danger, state: if rf.running { .Enabled } else { .Disabled }, size: .Md }, Msg.RfStopProbe)
+                sharp_button(mut v, "rf_go", "Start VSync Probe", SharpBtnSpec { kind: .Primary, state: if rf.running { .Disabled } else { .Enabled }, size: .Md, icon: "play.fill" }, Msg.RfStartProbe)
+                sharp_button(mut v, "rf_stop", "Stop Probe", SharpBtnSpec { kind: .Danger, state: if rf.running { .Enabled } else { .Disabled }, size: .Md, icon: "stop.fill" }, Msg.RfStopProbe)
             }
         }
         v.row("rf_spd", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
@@ -202,9 +202,9 @@ priv fn draw_camera_panel(s: AppState, mut v: ui.View<Msg>) {
                 v.text("sub", cam.status, sub_st)
             }
             v.row("cam_btns", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                sharp_button(mut v, "cam_start", "Start Camera Preview", SharpBtnSpec { kind: .Primary, state: if cam.running || cam.device_count == 0u64 { .Disabled } else { .Enabled }, size: .Md }, Msg.CamStart)
-                sharp_button(mut v, "cam_stop", "Stop Camera", SharpBtnSpec { kind: .Danger, state: if cam.running { .Enabled } else { .Disabled }, size: .Md }, Msg.CamStop)
-                sharp_button(mut v, "cam_scan", "Re-Scan", SharpBtnSpec { kind: .Secondary, state: if cam.running { .Disabled } else { .Enabled }, size: .Md }, Msg.CamReprobe)
+                sharp_button(mut v, "cam_start", "Start Camera Preview", SharpBtnSpec { kind: .Primary, state: if cam.running || cam.device_count == 0u64 { .Disabled } else { .Enabled }, size: .Md, icon: "video.fill" }, Msg.CamStart)
+                sharp_button(mut v, "cam_stop", "Stop Camera", SharpBtnSpec { kind: .Danger, state: if cam.running { .Enabled } else { .Disabled }, size: .Md, icon: "stop.fill" }, Msg.CamStop)
+                sharp_button(mut v, "cam_scan", "Re-Scan", SharpBtnSpec { kind: .Secondary, state: if cam.running { .Disabled } else { .Enabled }, size: .Md, icon: "arrow.clockwise" }, Msg.CamReprobe)
             }
         }
         sharp_toggle(mut v, "cam_mir", "Mirror Horizontal Flip", d.cam_mirror, Msg.CamToggleMirror)
@@ -271,7 +271,7 @@ priv fn draw_keyboard_panel(s: AppState, mut v: ui.View<Msg>) {
                 v.text("h", "Interactive Keyboard & NKRO Rollover Test", h_st)
                 v.text("sub", "Press keys on your keyboard — Cobalt Blue = currently held, Green = verified working. Hold multiple keys at once to test N-Key Rollover.", sub_st)
             }
-            sharp_button(mut v, "kb_rst", "Reset Keyboard Test", SharpBtnSpec { kind: .Secondary, state: .Enabled, size: .Md }, Msg.KbReset)
+            sharp_button(mut v, "kb_rst", "Reset Keyboard Test", SharpBtnSpec { kind: .Secondary, state: .Enabled, size: .Md, icon: "arrow.clockwise" }, Msg.KbReset)
         }
         let frac = if total_cnt > 0u64 { (tested_cnt.to_f64() / total_cnt.to_f64()).to_f32() } else { 0.0 }
         sharp_progress_bar(mut v, "kb_bar", frac, p_green())
@@ -373,7 +373,7 @@ priv fn draw_touchpad_panel(s: AppState, mut v: ui.View<Msg>) {
             }
             v.row("tp_act", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
                 sharp_badge(mut v, "tp_in", if d.tp_inside { "INSIDE PAD" } else { "OUTSIDE PAD" }, if d.tp_inside { .Ok } else { .Neutral })
-                sharp_button(mut v, "tp_rst", "Clear Trail & Reset", SharpBtnSpec { kind: .Secondary, state: .Enabled, size: .Md }, Msg.TpReset)
+                sharp_button(mut v, "tp_rst", "Clear Trail & Reset", SharpBtnSpec { kind: .Secondary, state: .Enabled, size: .Md, icon: "arrow.clockwise" }, Msg.TpReset)
             }
         }
 
@@ -472,10 +472,10 @@ priv fn draw_mic_panel(s: AppState, mut v: ui.View<Msg>) {
                 v.text("sub", mic.status, sub_st)
             }
             v.row("mic_btns", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                sharp_button(mut v, "mic_go", "Start Mic Test", SharpBtnSpec { kind: .Primary, state: if mic.running || mic.device_count == 0u64 { .Disabled } else { .Enabled }, size: .Md }, Msg.MicStart)
-                sharp_button(mut v, "mic_stop", "Stop", SharpBtnSpec { kind: .Danger, state: if mic.running { .Enabled } else { .Disabled }, size: .Md }, Msg.MicStop)
-                sharp_button(mut v, "mic_rec", if mic.recording { "Recording..." } else { "Record 4s Clip" }, SharpBtnSpec { kind: .Secondary, state: if mic.recording { .Selected } else if mic.device_count == 0u64 { .Disabled } else { .Enabled }, size: .Md }, Msg.MicRecord)
-                sharp_button(mut v, "mic_play", if mic.playing { "Playing..." } else { "Play Recording" }, SharpBtnSpec { kind: .Secondary, state: if mic.playing { .Selected } else if mic.rec_sec < 0.2 { .Disabled } else { .Enabled }, size: .Md }, Msg.MicPlayback)
+                sharp_button(mut v, "mic_go", "Start Mic Test", SharpBtnSpec { kind: .Primary, state: if mic.running || mic.device_count == 0u64 { .Disabled } else { .Enabled }, size: .Md, icon: "mic" }, Msg.MicStart)
+                sharp_button(mut v, "mic_stop", "Stop", SharpBtnSpec { kind: .Danger, state: if mic.running { .Enabled } else { .Disabled }, size: .Md, icon: "stop.fill" }, Msg.MicStop)
+                sharp_button(mut v, "mic_rec", if mic.recording { "Recording..." } else { "Record 4s Clip" }, SharpBtnSpec { kind: .Secondary, state: if mic.recording { .Selected } else if mic.device_count == 0u64 { .Disabled } else { .Enabled }, size: .Md, icon: "record.circle" }, Msg.MicRecord)
+                sharp_button(mut v, "mic_play", if mic.playing { "Playing..." } else { "Play Recording" }, SharpBtnSpec { kind: .Secondary, state: if mic.playing { .Selected } else if mic.rec_sec < 0.2 { .Disabled } else { .Enabled }, size: .Md, icon: "play.fill" }, Msg.MicPlayback)
             }
         }
     }
@@ -541,7 +541,7 @@ priv fn draw_speakers_panel(s: AppState, mut v: ui.View<Msg>) {
                 v.text("h", "Speakers Stereo Separation & Mono Test", h_st)
                 v.text("sub", "Output: ${d.spk_device_name}  |  ${spk.active_label}", sub_st)
             }
-            sharp_button(mut v, "spk_stop", "Stop Audio", SharpBtnSpec { kind: .Danger, state: if spk.playing { .Enabled } else { .Disabled }, size: .Md }, Msg.SpkStop)
+            sharp_button(mut v, "spk_stop", "Stop Audio", SharpBtnSpec { kind: .Danger, state: if spk.playing { .Enabled } else { .Disabled }, size: .Md, icon: "stop.fill" }, Msg.SpkStop)
         }
 
         let btn_cols: [ui.GridTrack; 4] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }]
@@ -549,10 +549,10 @@ priv fn draw_speakers_panel(s: AppState, mut v: ui.View<Msg>) {
             let l_on = spk.playing && spk.left_lvl > 1.0 && spk.right_lvl <= 1.0
             let r_on = spk.playing && spk.right_lvl > 1.0 && spk.left_lvl <= 1.0
             let m_on = spk.playing && spk.left_lvl > 1.0 && spk.right_lvl > 1.0
-            sharp_button(mut v, "sp_l", "Left Channel", SharpBtnSpec { kind: .Secondary, state: if l_on { .Selected } else { .Enabled }, size: .Lg, fill: true }, Msg.SpkPlay { mode: 1 })
-            sharp_button(mut v, "sp_r", "Right Channel", SharpBtnSpec { kind: .Secondary, state: if r_on { .Selected } else { .Enabled }, size: .Lg, fill: true }, Msg.SpkPlay { mode: 2 })
-            sharp_button(mut v, "sp_m", "Mono (Both)", SharpBtnSpec { kind: .Secondary, state: if m_on { .Selected } else { .Enabled }, size: .Lg, fill: true }, Msg.SpkPlay { mode: 3 })
-            sharp_button(mut v, "sp_a", "Auto L -> R -> Mono", SharpBtnSpec { kind: .Primary, state: .Enabled, size: .Lg, fill: true }, Msg.SpkPlay { mode: 4 })
+            sharp_button(mut v, "sp_l", "Left Channel", SharpBtnSpec { kind: .Secondary, state: if l_on { .Selected } else { .Enabled }, size: .Lg, fill: true, icon: "arrow.left" }, Msg.SpkPlay { mode: 1 })
+            sharp_button(mut v, "sp_r", "Right Channel", SharpBtnSpec { kind: .Secondary, state: if r_on { .Selected } else { .Enabled }, size: .Lg, fill: true, icon: "arrow.right" }, Msg.SpkPlay { mode: 2 })
+            sharp_button(mut v, "sp_m", "Mono (Both)", SharpBtnSpec { kind: .Secondary, state: if m_on { .Selected } else { .Enabled }, size: .Lg, fill: true, icon: "speaker.wave.2" }, Msg.SpkPlay { mode: 3 })
+            sharp_button(mut v, "sp_a", "Auto L -> R -> Mono", SharpBtnSpec { kind: .Primary, state: .Enabled, size: .Lg, fill: true, icon: "play.fill" }, Msg.SpkPlay { mode: 4 })
         }
 
         v.row("spk_opts", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 12.0 }) { mut v =>
@@ -582,9 +582,9 @@ priv fn draw_speakers_panel(s: AppState, mut v: ui.View<Msg>) {
                 let vtone: SharpTone = if spk.native_muted { .Danger } else { .Info }
                 let vtxt = if spk.native_muted { "MUTED (${spk.native_vol_pct}%)" } else { "${spk.native_vol_pct}%" }
                 sharp_badge(mut v, "nv_b", vtxt, vtone)
-                sharp_button(mut v, "nv_dn", "-10%", SharpBtnSpec { kind: .Secondary, state: if spk.native_vol_ok { .Enabled } else { .Disabled }, size: .Sm }, Msg.SpkNativeVolStep { delta: -10 })
-                sharp_button(mut v, "nv_up", "+10%", SharpBtnSpec { kind: .Secondary, state: if spk.native_vol_ok { .Enabled } else { .Disabled }, size: .Sm }, Msg.SpkNativeVolStep { delta: 10 })
-                sharp_button(mut v, "nv_mt", if spk.native_muted { "Unmute" } else { "Mute" }, SharpBtnSpec { kind: .Secondary, state: if !spk.native_vol_ok { .Disabled } else if spk.native_muted { .Selected } else { .Enabled }, size: .Sm }, Msg.SpkNativeToggleMute)
+                sharp_button(mut v, "nv_dn", "10%", SharpBtnSpec { kind: .Secondary, state: if spk.native_vol_ok { .Enabled } else { .Disabled }, size: .Sm, icon: "minus" }, Msg.SpkNativeVolStep { delta: -10 })
+                sharp_button(mut v, "nv_up", "10%", SharpBtnSpec { kind: .Secondary, state: if spk.native_vol_ok { .Enabled } else { .Disabled }, size: .Sm, icon: "plus" }, Msg.SpkNativeVolStep { delta: 10 })
+                sharp_button(mut v, "nv_mt", if spk.native_muted { "Unmute" } else { "Mute" }, SharpBtnSpec { kind: .Secondary, state: if !spk.native_vol_ok { .Disabled } else if spk.native_muted { .Selected } else { .Enabled }, size: .Sm, icon: if spk.native_muted { "speaker.wave.2" } else { "speaker.slash" } }, Msg.SpkNativeToggleMute)
             }
         }
 
@@ -643,7 +643,8 @@ priv fn draw_speakers_panel(s: AppState, mut v: ui.View<Msg>) {
 
 pub fn draw_diagnostics_tab(s: AppState, mut v: ui.View<Msg>) {
     let sub_labels: [str; 7] = ["Dead Pixel", "Refresh Rate", "Camera", "Keyboard", "Touchpad", "Microphone", "Speakers"]
-    sharp_tabs(mut v, "diag_sub_tabs", sub_labels, s.diag.sub_tab) { idx =>
+    let sub_icons: [str; 7] = ["paintpalette", "timer", "camera", "keyboard", "hand.tap", "mic", "speaker.wave.2"]
+    sharp_tabs_icons(mut v, "diag_sub_tabs", sub_labels, sub_icons, s.diag.sub_tab) { idx =>
         Msg.SelectDiagSubTab { idx }
     }
 

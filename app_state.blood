@@ -5,13 +5,21 @@ pub enum Msg {
     Tick
     SelectTab { idx: u64 }
     SelectSensorFilter { idx: u64 }
-    StartSuite { preset: SuitePreset }
+    RequestStartSuite { preset: SuitePreset }
+    ConfirmStartSuite
+    CancelStartSuite
     StopSuite
     SetBatteryMode { mode: BatteryTestMode }
     SetBatteryInterval { sec: u64 }
     StartBatteryTest
     StopBatteryTest
     ClearBatteryTest
+    SetOemWh { wh_x10: u64 }
+    StepOemWh { delta_x10: i32 }
+    ReloadOemCatalog
+    BatOvDragStart
+    BatOvDragMove { dx: f32, dy: f32 }
+    BatOvOpenTab
     SelectDiagSubTab { idx: u64 }
     DpSelectPattern { idx: u64 }
     DpNextPattern
@@ -118,6 +126,12 @@ pub struct AppState {
     pub battery_live: BatteryLive = BatteryLive {}
     pub bat_test: BatteryTestSession = BatteryTestSession {}
 
+    // OEM Battery Spec Catalog & Matcher
+    pub oem_catalog: Vec<OemBatterySpec> = []
+    pub oem_manual_wh: f64 = 0.0
+    pub oem_match: OemMatchResult = OemMatchResult {}
+    pub oem_catalog_source: str = "Built-in"
+
     // HWiNFO64 startup auto-launch status & warning
     pub hwinfo_launch: HwinfoLaunchInfo = HwinfoLaunchInfo {}
     pub hwinfo_warn_dismissed: bool = false
@@ -131,13 +145,43 @@ pub struct AppState {
     pub pending_win_min: bool = false
     pub pending_win_max: bool = false
 
+    // Stress test confirmation modal dialog
+    pub confirm_preset: Option<SuitePreset> = .None
+
+    // Draggable floating Battery Test overlay dialog position
+    pub bat_ov_placed: bool = false
+    pub bat_ov_x: f32 = 900.0
+    pub bat_ov_y: f32 = 560.0
+    pub bat_ov_drag_ox: f32 = 900.0
+    pub bat_ov_drag_oy: f32 = 560.0
+
     // Report export state
     pub status_line: str = "Ready — choose a stress test preset or run the full suite."
     pub last_report_path: str = ""
     pub output_dir: str = "C:\\Coding"
 }
 
-pub fn init_app_state() -> AppState needs { HwNative } {
+pub fn load_oem_catalog() -> (Vec<OemBatterySpec>, str) needs { std.sys.Fs } {
+    let p1 = "oem_batteries.txt"
+    let r1: Option<str> = try std.sys.Fs.read_text(p1)
+    if r1 is .Some(txt) {
+        let parsed = parse_oem_catalog_text(txt)
+        if parsed.len() > 0u64 { return (move parsed, "oem_batteries.txt") }
+    }
+    let p2 = "C:\\Coding\\blood-stress-suite\\oem_batteries.txt"
+    let r2: Option<str> = try std.sys.Fs.read_text(p2)
+    if r2 is .Some(txt) {
+        let parsed = parse_oem_catalog_text(txt)
+        if parsed.len() > 0u64 { return (move parsed, "oem_batteries.txt") }
+    }
+    (parse_oem_catalog_text(default_oem_catalog_text()), "Built-in catalog")
+}
+
+pub fn refresh_oem_match(mut st: AppState) {
+    st.oem_match = match_oem_battery(st.specs.model, st.battery, st.oem_catalog.view_of(), st.oem_manual_wh)
+}
+
+pub fn init_app_state() -> AppState needs { HwNative, std.sys.Fs } {
     // Auto-open HWiNFO64 Sensors BEFORE the GUI window initializes
     let hwinfo_launch = ensure_hwinfo_started(true)
     let specs = query_system_specs()
@@ -145,6 +189,8 @@ pub fn init_app_state() -> AppState needs { HwNative } {
     let battery_live = poll_battery_live(battery.full_charge_mwh)
     let sample = poll_telemetry_sample(0.0, "Idle")
     let diag = init_diag_state()
+    let (oem_catalog, oem_catalog_source) = load_oem_catalog()
+    let oem_match = match_oem_battery(specs.model, battery, oem_catalog.view_of(), 0.0)
     let st = AppState {
         specs
         battery
@@ -152,6 +198,9 @@ pub fn init_app_state() -> AppState needs { HwNative } {
         latest: sample
         diag
         hwinfo_launch
+        oem_catalog
+        oem_match
+        oem_catalog_source
     }
     push_live_sample(mut st, false)
     st
@@ -552,12 +601,24 @@ priv fn step_battery_test(mut st: AppState) needs { HwNative } {
     if bl.level_pct < st.bat_test.min_pct { st.bat_test.min_pct = bl.level_pct }
     if bl.level_pct > st.bat_test.max_pct { st.bat_test.max_pct = bl.level_pct }
 
+    let dt_e = std.num.clamp<f64>(st.bat_test.elapsed_sec - st.bat_test.last_energy_t_sec, 0.0, 5.0)
+    st.bat_test.last_energy_t_sec = st.bat_test.elapsed_sec
     if bl.has_rate {
         let sw = if bl.discharging && bl.rate_w > 0.0 { -bl.rate_w } else { bl.rate_w }
         let total_w = st.bat_test.avg_rate_w * st.bat_test.rate_w_samples.to_f64() + sw
         st.bat_test.rate_w_samples += 1u64
         st.bat_test.avg_rate_w = total_w / st.bat_test.rate_w_samples.to_f64()
+        let abs_w = if bl.rate_w < 0.0 { -bl.rate_w } else { bl.rate_w }
+        if abs_w >= 0.1 && dt_e > 0.0 {
+            st.bat_test.integrated_wh += abs_w * (dt_e / 3600.0)
+            st.bat_test.integrated_sec += dt_e
+        }
     }
+    st.bat_test.est_true_full_wh = compute_true_capacity_wh(
+        st.bat_test.integrated_wh,
+        st.bat_test.start_pct,
+        bl.level_pct,
+    )
 
     let (rate_hr, rem_s, full_s, to_full_s) = compute_battery_estimates(
         st.bat_test.mode,
@@ -661,7 +722,7 @@ pub fn export_and_open_report(mut st: AppState) needs { HwNative, std.sys.Fs } {
     }
     let ts = get_local_time_str(1u32)
     let path = "${st.output_dir}\\blood_stress_report_${ts}.html"
-    let html = build_html_report(st.specs, st.battery, st.phase_records.view_of(), st.samples.view_of(), st.bat_test)
+    let html = build_html_report(st.specs, st.battery, st.phase_records.view_of(), st.samples.view_of(), st.bat_test, st.oem_match)
     let ok = try std.sys.write_text(path, html)
     match move ok {
         .Ok(_) => {

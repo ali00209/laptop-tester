@@ -1,0 +1,119 @@
+# Blood Hardware Stress Suite - OEM Laptop Battery Reference Catalog
+# Format: model_substring | pack_label | design_wh | design_v | cells
+# You can add your own laptop models below (one line per official OEM battery option).
+# Matching uses case-insensitive substring match against SMBIOS System Model,
+# and selects the matching cell-count option by Design Voltage (e.g. 11.4V 3S vs 15.2V 4S).
+#
+# NOTE (Lenovo): SMBIOS System Model / Product Name is usually the machine type (e.g. 20S0...).
+# The "ThinkPad ..." name is in SMBIOS System Version. Match that field for Lenovo.
+# NOTE: "T480s" also contains "T480" (same for T490s). The "s" rows are listed first.
+
+# ---------------- Dell Latitude 5000 (Dell manual values) ----------------
+Latitude 5400 | Dell 3-Cell 42Wh (OEM) | 42.0 | 11.4 | 3S
+Latitude 5400 | Dell 3-Cell 51Wh (OEM) | 51.0 | 11.4 | 3S
+Latitude 5400 | Dell 4-Cell 68Wh (OEM) | 68.0 | 7.6 | 2S2P
+Latitude 5401 | Dell 3-Cell 51Wh (OEM) | 51.0 | 11.4 | 3S
+Latitude 5401 | Dell 4-Cell 68Wh (OEM) | 68.0 | 15.2 | 4S
+Latitude 5410 | Dell 3-Cell 42Wh (OEM) | 42.0 | 11.4 | 3S
+Latitude 5410 | Dell 3-Cell 51Wh (OEM) | 51.0 | 11.4 | 3S
+Latitude 5410 | Dell 4-Cell 68Wh (OEM) | 68.0 | 7.6 | 2S2P
+Latitude 5411 | Dell 3-Cell 51Wh (OEM) | 51.0 | 11.4 | 3S
+Latitude 5411 | Dell 4-Cell 68Wh (OEM) | 68.0 | 15.2 | 4S
+Latitude 5420 | Dell 3-Cell 42Wh (OEM) | 42.0 | 11.4 | 3S
+Latitude 5420 | Dell 4-Cell 63Wh (OEM) | 63.0 | 15.2 | 4S
+Latitude 5430 Rugged | Dell 3-Cell 53.5Wh (OEM) | 53.5 | 11.4 | 3S
+Latitude 5430 | Dell 3-Cell 41Wh (OEM) | 41.0 | 11.25 | 3S
+Latitude 5430 | Dell 4-Cell 58Wh (OEM) | 58.0 | 7.6 | 2S2P
+Latitude 5440 | Dell 3-Cell 42Wh (OEM) | 42.0 | 11.4 | 3S
+Latitude 5440 | Dell 3-Cell 54Wh (OEM) | 54.0 | 11.4 | 3S
+Latitude 5450 | Dell 3-Cell 42Wh (OEM) | 42.0 | 11.4 | 3S
+Latitude 5450 | Dell 3-Cell 54Wh (OEM) | 54.0 | 11.4 | 3S
+Latitude 5500 | Dell 3-Cell 42Wh (OEM) | 42.0 | 11.4 | 3S
+Latitude 5500 | Dell 3-Cell 51Wh (OEM) | 51.0 | 11.4 | 3S
+Latitude 5500 | Dell 4-Cell 68Wh (OEM) | 68.0 | 7.6 | 2S2P
+Latitude 5510 | Dell 3-Cell 42Wh (OEM) | 42.0 | 11.4 | 3S
+Latitude 5510 | Dell 3-Cell 51Wh (OEM) | 51.0 | 11.4 | 3S
+Latitude 5510 | Dell 4-Cell 68Wh (OEM) | 68.0 | 7.6 | 2S2P
+Latitude 5511 | Dell 3-Cell 51Wh (OEM) | 51.0 | 11.4 | 3S
+Latitude 5511 | Dell 4-Cell 68Wh (OEM) | 68.0 | 15.2 | 4S
+Latitude 5511 | Dell 6-Cell 97Wh (OEM) | 97.0 | 11.4 | 3S2P
+
+# ---------------- Dell Latitude 7000 (Dell manual values) ----------------
+Latitude 7400 2-in-1 | Dell 4-Cell 52Wh (OEM) | 52.0 | 7.6 | 2S2P
+Latitude 7400 2-in-1 | Dell 6-Cell 78Wh (OEM) | 78.0 | 11.4 | 3S2P
+Latitude 7400 | Dell 3-Cell 42Wh (OEM) | 42.0 | 11.4 | 3S
+# Dell's 7400 manual prints 11.4V for every pack, which doesn't fit a 4-cell layout. Kept 7.6V; check a real unit.
+Latitude 7400 | Dell 4-Cell 60Wh (OEM) | 60.0 | 7.6 | 2S2P
+Latitude 7410 | Dell 3-Cell 39Wh (OEM) | 39.0 | 11.4 | 3S
+Latitude 7410 | Dell 4-Cell 52Wh (OEM) | 52.0 | 7.6 | 2S2P
+Latitude 7410 | Dell 6-Cell 68Wh (OEM) | 68.0 | 11.4 | 3S2P
+Latitude 7420 | Dell 3-Cell 42Wh (OEM) | 42.0 | 11.4 | 3S
+Latitude 7420 | Dell 4-Cell 63Wh (OEM) | 63.0 | 15.2 | 4S
+Latitude 7430 | Dell 3-Cell 41Wh (OEM) | 41.0 | 11.25 | 3S
+Latitude 7430 | Dell 4-Cell 58Wh (OEM) | 58.0 | 15.2 | 4S
+Latitude 7440 | Dell 2-Cell 38Wh (OEM) | 38.0 | 7.6 | 2S
+Latitude 7440 | Dell 3-Cell 57Wh (OEM) | 57.0 | 11.4 | 3S
+
+# ---------------- Lenovo ThinkPad (voltages from reseller listings, not Lenovo) ----------------
+ThinkPad T480s | Lenovo 3-Cell 57Wh | 57.0 | 11.52 | 3S
+# T480 has two batteries. Only the internal pack is listed (reseller voltage). This row also matches T480s, so keep it below.
+ThinkPad T480 | Lenovo 3-Cell 24Wh | 24.0 | 11.46 | 3S
+ThinkPad T490s | Lenovo 3-Cell 57Wh | 57.0 | 11.52 | 3S
+ThinkPad T490 | Lenovo 3-Cell 50Wh | 50.0 | 11.52 | 3S
+ThinkPad T14 Gen 1 | Lenovo 3-Cell 50Wh | 50.0 | 11.52 | 3S
+ThinkPad T14 Gen 2 | Lenovo 3-Cell 50Wh | 50.0 | 11.52 | 3S
+ThinkPad T14 Gen 3 | Lenovo 3-Cell 39.3Wh | 39.3 | 11.58 | 3S
+ThinkPad T14 Gen 3 | Lenovo 4-Cell 52.5Wh | 52.5 | 15.44 | 4S
+ThinkPad T14 Gen 4 | Lenovo 3-Cell 39.3Wh | 39.3 | 11.58 | 3S
+ThinkPad T14 Gen 4 | Lenovo 4-Cell 52.5Wh | 52.5 | 15.44 | 4S
+ThinkPad T14 Gen 5 | Lenovo 4-Cell 52.5Wh | 52.5 | 15.44 | 4S
+ThinkPad T14 Gen 5 | Lenovo 3-Cell 39.3Wh | 39.3 | 11.58 | 3S
+ThinkPad T14 Gen 6 | Lenovo 4-Cell 52.5Wh | 52.5 | 15.44 | 4S
+ThinkPad T590 | Lenovo 3-Cell 57Wh | 57.0 | 11.52 | 3S
+ThinkPad T15 Gen 1 | Lenovo 3-Cell 57Wh | 57.0 | 11.52 | 3S
+ThinkPad T15 Gen 2 | Lenovo 3-Cell 57Wh | 57.0 | 11.52 | 3S
+ThinkPad T14s Gen 1 | Lenovo 3-Cell 57Wh | 57.0 | 11.52 | 3S
+# T14s Gen 2 voltage and Gen 4 voltage are assumed, not sourced. Check real units.
+ThinkPad T14s Gen 2 | Lenovo 3-Cell 57Wh | 57.0 | 11.52 | 3S
+ThinkPad T14s Gen 3 | Lenovo 4-Cell 57Wh | 57.0 | 15.36 | 4S
+ThinkPad T14s Gen 4 | Lenovo 4-Cell 57Wh | 57.0 | 15.36 | 4S
+ThinkPad T16 Gen 1 | Lenovo 4-Cell 52.5Wh | 52.5 | 15.44 | 4S
+ThinkPad T16 Gen 1 | Lenovo 4-Cell 86Wh | 86.0 | 15.44 | 4S
+ThinkPad T16 Gen 2 | Lenovo 4-Cell 52.5Wh | 52.5 | 15.44 | 4S
+ThinkPad T16 Gen 2 | Lenovo 4-Cell 86Wh | 86.0 | 15.44 | 4S
+ThinkPad T16 Gen 3 | Lenovo 4-Cell 52.5Wh | 52.5 | 15.44 | 4S
+ThinkPad T16 Gen 3 | Lenovo 4-Cell 86Wh | 86.0 | 15.44 | 4S
+ThinkPad X1 Carbon 5th | Lenovo 3-Cell 57Wh | 57.0 | 11.52 | 3S
+ThinkPad X1 Carbon 6th | Lenovo 3-Cell 57Wh | 57.0 | 11.52 | 3S
+ThinkPad X1 Carbon 7th | Lenovo 4-Cell 51Wh | 51.0 | 15.36 | 4S
+ThinkPad X1 Carbon Gen 8 | Lenovo 4-Cell 51Wh | 51.0 | 15.36 | 4S
+ThinkPad X1 Carbon Gen 9 | Lenovo 4-Cell 57Wh | 57.0 | 15.44 | 4S
+ThinkPad X1 Carbon Gen 10 | Lenovo 4-Cell 57Wh | 57.0 | 15.44 | 4S
+ThinkPad X1 Carbon Gen 11 | Lenovo 4-Cell 57Wh | 57.0 | 15.44 | 4S
+
+# ---------------- HP (mostly HP QuickSpecs; ProBook 450 G6 is from a reseller) ----------------
+# HP's SMBIOS names for newer units can include the screen size, so both forms are listed.
+EliteBook 840 G5 | HP 3-Cell 50Wh (OEM) | 50.0 | 11.55 | 3S
+EliteBook 840 G6 | HP 3-Cell 50Wh (OEM) | 50.0 | 11.55 | 3S
+EliteBook 840 G7 | HP 3-Cell 53Wh (OEM) | 53.0 | 11.55 | 3S
+EliteBook 840 G8 | HP 3-Cell 53Wh (OEM) | 53.0 | 11.55 | 3S
+EliteBook 840 14 inch G9 | HP 3-Cell 38Wh (OEM) | 38.0 | 11.58 | 3S
+EliteBook 840 14 inch G9 | HP 3-Cell 51.3Wh (OEM) | 51.3 | 11.58 | 3S
+EliteBook 840 G9 | HP 3-Cell 38Wh (OEM) | 38.0 | 11.58 | 3S
+EliteBook 840 G9 | HP 3-Cell 51.3Wh (OEM) | 51.3 | 11.58 | 3S
+EliteBook 840 14 inch G10 | HP 3-Cell 38Wh (OEM) | 38.0 | 11.58 | 3S
+EliteBook 840 14 inch G10 | HP 3-Cell 51.3Wh (OEM) | 51.3 | 11.58 | 3S
+EliteBook 840 G10 | HP 3-Cell 38Wh (OEM) | 38.0 | 11.58 | 3S
+EliteBook 840 G10 | HP 3-Cell 51.3Wh (OEM) | 51.3 | 11.58 | 3S
+ProBook 450 G5 | HP 3-Cell 48Wh (OEM) | 48.0 | 11.4 | 3S
+ProBook 450 G6 | HP 3-Cell 45Wh (OEM) | 45.0 | 11.55 | 3S
+ProBook 450 G7 | HP 3-Cell 45Wh (OEM) | 45.0 | 11.55 | 3S
+ProBook 450 G8 | HP 3-Cell 45Wh (OEM) | 45.0 | 11.4 | 3S
+ProBook 450 15.6 inch G9 | HP 3-Cell 42.75Wh (OEM) | 42.75 | 11.4 | 3S
+ProBook 450 15.6 inch G9 | HP 3-Cell 51.3Wh (OEM) | 51.3 | 11.58 | 3S
+ProBook 450 G9 | HP 3-Cell 42.75Wh (OEM) | 42.75 | 11.4 | 3S
+ProBook 450 G9 | HP 3-Cell 51.3Wh (OEM) | 51.3 | 11.58 | 3S
+ProBook 450 15.6 inch G10 | HP 3-Cell 42.75Wh (OEM) | 42.75 | 11.4 | 3S
+ProBook 450 15.6 inch G10 | HP 3-Cell 51.3Wh (OEM) | 51.3 | 11.58 | 3S
+ProBook 450 G10 | HP 3-Cell 42.75Wh (OEM) | 42.75 | 11.4 | 3S
+ProBook 450 G10 | HP 3-Cell 51.3Wh (OEM) | 51.3 | 11.58 | 3S

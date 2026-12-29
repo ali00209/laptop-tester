@@ -1,0 +1,179 @@
+name: Check, Lint, Test, Build & Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional GitHub Release tag (e.g. v0.1.0). Leave empty to update the 'latest' release."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-release:
+    name: Windows x64 (Check / Lint / Test / Build)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up MSVC x64 & Windows SDK
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Ensure LLVM (clang & lld-link) and Git are configured
+        run: |
+          $llvmBin = "C:\Program Files\LLVM\bin"
+          if (-not (Test-Path "$llvmBin\clang.exe") -or -not (Test-Path "$llvmBin\lld-link.exe")) {
+            choco install llvm --no-progress -y
+          }
+          if (Test-Path $llvmBin) {
+            Add-Content -Path $env:GITHUB_PATH -Value $llvmBin
+          }
+          $gitExe = (Get-Command git.exe).Source
+          Add-Content -Path $env:GITHUB_ENV -Value "BLOOD_GIT=$gitExe"
+          & "$llvmBin\clang.exe" --version
+          & "$llvmBin\lld-link.exe" --version
+
+      - name: Cache Blood packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~\AppData\Local\blood\cache
+          key: blood-pkg-${{ runner.os }}-${{ hashFiles('package.blood', 'package.lock') }}
+          restore-keys: |
+            blood-pkg-${{ runner.os }}-
+
+      - name: Install Blood toolchain
+        run: |
+          $installer = Join-Path $env:TEMP "blood-install.ps1"
+          Invoke-WebRequest -UseBasicParsing `
+            -Uri "https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.ps1" `
+            -OutFile $installer
+          powershell -NoProfile -ExecutionPolicy Bypass -File $installer
+          $bloodBin = Join-Path $env:LOCALAPPDATA "Programs\Blood\bin"
+          Add-Content -Path $env:GITHUB_PATH -Value $bloodBin
+          & (Join-Path $bloodBin "blood.exe") --version
+
+      - name: Fetch locked dependencies
+        run: blood pkg fetch
+
+      - name: Blood Check
+        run: blood check
+
+      - name: Blood Lint
+        run: blood lint
+
+      - name: Blood Test
+        run: blood test
+
+      - name: Blood Build (Windows x64)
+        run: blood build stress_suite.main -o stress_suite.exe
+
+      - name: Package release archive & checksums
+        run: |
+          $dist = Join-Path $PWD "dist"
+          $stage = Join-Path $dist "stage"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+
+          Copy-Item "stress_suite.exe" -Destination $stage
+          if (Test-Path "oem_batteries.txt") {
+            Copy-Item "oem_batteries.txt" -Destination $stage
+          }
+
+          $zipPath = Join-Path $dist "blood-stress-suite-windows-x64.zip"
+          Compress-Archive -Path "$stage\*" -DestinationPath $zipPath -Force
+          Copy-Item "stress_suite.exe" -Destination (Join-Path $dist "stress_suite.exe")
+
+          $sums = @(
+            (Get-FileHash $zipPath -Algorithm SHA256),
+            (Get-FileHash (Join-Path $dist "stress_suite.exe") -Algorithm SHA256)
+          ) | ForEach-Object {
+            "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)"
+          }
+          $sums | Set-Content -Path (Join-Path $dist "SHA256SUMS.txt") -Encoding ascii
+          Get-Content (Join-Path $dist "SHA256SUMS.txt")
+
+      - name: Upload workflow build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: blood-stress-suite-windows-x64
+          path: |
+            dist/blood-stress-suite-windows-x64.zip
+            dist/stress_suite.exe
+            dist/SHA256SUMS.txt
+          retention-days: 30
+
+      - name: Publish to GitHub Releases
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          $isTag = $env:GITHUB_REF_TYPE -eq "tag"
+          if ($isTag) {
+            $tag = $env:GITHUB_REF_NAME
+            $title = "Blood Hardware Stress Suite $tag"
+            $prerelease = $false
+          } elseif (-not [string]::IsNullOrWhiteSpace($env:INPUT_TAG)) {
+            $tag = $env:INPUT_TAG.Trim()
+            $title = "Blood Hardware Stress Suite $tag"
+            $prerelease = $false
+          } else {
+            $tag = "latest"
+            $title = "Blood Hardware Stress Suite (Latest Build)"
+            $prerelease = $true
+          }
+
+          $assets = @(
+            "dist/blood-stress-suite-windows-x64.zip",
+            "dist/stress_suite.exe",
+            "dist/SHA256SUMS.txt"
+          )
+
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = "Continue"
+          gh release view $tag *> $null
+          $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = $prevEap
+
+          if ($exists) {
+            if ($tag -eq "latest") {
+              git tag -f $tag $env:GITHUB_SHA
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              git push origin -f "refs/tags/$tag"
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+            gh release upload $tag @assets --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            gh release edit $tag --title $title --notes "Automated Windows x64 build from commit $($env:GITHUB_SHA.Substring(0, 7)). Includes ``stress_suite.exe``, ``oem_batteries.txt`` (in ZIP), and ``SHA256SUMS.txt``."
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            $ghArgs = @("release", "create", $tag) + $assets + @("--title", $title, "--target", $env:GITHUB_SHA)
+            if ($prerelease) {
+              $ghArgs += @("--prerelease", "--notes", "Automated Windows x64 rolling build from ``main`` (commit $($env:GITHUB_SHA.Substring(0, 7))).")
+            } else {
+              $ghArgs += @("--generate-notes")
+            }
+            gh @ghArgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }

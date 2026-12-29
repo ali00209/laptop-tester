@@ -85,6 +85,10 @@ pub struct BatteryTestSession {
     pub est_remaining_sec: i64 = -1
     pub est_full_runtime_sec: i64 = -1
     pub est_time_to_full_sec: i64 = -1
+    pub integrated_wh: f64 = 0.0
+    pub integrated_sec: f64 = 0.0
+    pub last_energy_t_sec: f64 = 0.0
+    pub est_true_full_wh: f64 = 0.0
     pub load_active: bool = false
     pub status_msg: str = "Select Charging or Discharging mode and interval, then press Start."
     pub points: Vec<BatteryPoint> = []
@@ -429,6 +433,646 @@ pub fn battery_mode_label(mode: BatteryTestMode) -> str {
         BatteryTestMode.Charging => "Charging Test"
         BatteryTestMode.DischargingIdle => "Discharging Test (Normal / Idle)"
         BatteryTestMode.DischargingLoad => "Discharging Test (Under CPU Load)"
+    }
+}
+
+@derive(Copy, Eq)
+pub enum VerdictGrade {
+    Pending
+    Pass
+    Warn
+    Fail
+}
+
+pub struct VerdictCheck {
+    pub name: str
+    pub grade: VerdictGrade
+    pub reading: str
+    pub detail: str
+}
+
+pub struct BatteryVerdict {
+    pub overall: VerdictGrade = .Pending
+    pub headline: str = "Ready — Waiting for Battery Test Data"
+    pub summary: str = "Start a Charging or Discharging test to evaluate curve stability, power delivery, voltage sag, and cell health."
+    pub checks: Vec<VerdictCheck> = []
+}
+
+pub struct OemBatterySpec {
+    pub model_match: str
+    pub pack_label: str
+    pub design_wh: f64
+    pub design_v: f64
+    pub cells: str
+}
+
+pub struct OemMatchResult {
+    pub matched: bool = false
+    pub is_manual: bool = false
+    pub label: str = "Not matched (select or enter OEM Wh)"
+    pub oem_wh: f64 = 0.0
+    pub oem_v: f64 = 0.0
+    pub cells: str = ""
+}
+
+pub fn default_oem_catalog_text() -> str {
+    "Latitude 5411 | Dell 4-Cell 68Wh (OEM) | 68.0 | 15.2 | 4S\nLatitude 5411 | Dell 3-Cell 51Wh (OEM) | 51.0 | 11.4 | 3S\nLatitude 5410 | Dell 4-Cell 68Wh (OEM) | 68.0 | 15.2 | 4S\nLatitude 5410 | Dell 3-Cell 51Wh (OEM) | 51.0 | 11.4 | 3S\nLatitude 5400 | Dell 4-Cell 68Wh (OEM) | 68.0 | 15.2 | 4S\nLatitude 5400 | Dell 3-Cell 51Wh (OEM) | 51.0 | 11.4 | 3S\nLatitude 5511 | Dell 4-Cell 68Wh (OEM) | 68.0 | 15.2 | 4S\nLatitude 5420 | Dell 4-Cell 63Wh (OEM) | 63.0 | 15.2 | 4S\nLatitude 5420 | Dell 3-Cell 42Wh (OEM) | 42.0 | 11.4 | 3S\nLatitude 5430 | Dell 4-Cell 58Wh (OEM) | 58.0 | 15.2 | 4S\nLatitude 7420 | Dell 4-Cell 63Wh (OEM) | 63.0 | 15.2 | 4S\nPrecision 3551 | Dell 4-Cell 68Wh (OEM) | 68.0 | 15.2 | 4S\nXPS 15 | Dell 6-Cell 86Wh (OEM) | 86.0 | 11.4 | 3S2P\nThinkPad T14 | Lenovo 3-Cell 50Wh (OEM) | 50.0 | 11.52 | 3S\nThinkPad X1 Carbon | Lenovo 4-Cell 57Wh (OEM) | 57.0 | 15.44 | 4S\nEliteBook 840 | HP 3-Cell 53Wh (OEM) | 53.0 | 11.55 | 3S\n"
+}
+
+priv fn ascii_lower(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let ch = s.byte(i)
+        if ch >= 'A' && ch <= 'Z' {
+            b.push_byte(ch + 32u8)
+        } else {
+            b.push_byte(ch)
+        }
+    }
+    b.to_str() ?? s
+}
+
+pub fn parse_oem_catalog_text(text: str) -> Vec<OemBatterySpec> {
+    let out: Vec<OemBatterySpec> = []
+    for line in text.lines() {
+        let trimmed = line.trim()
+        if trimmed.is_empty() || trimmed.starts_with("#") { continue }
+        let parts = trimmed.split("|")
+        if parts.len() < 4u64 { continue }
+        let mm = parts[0].trim()
+        let lbl = parts[1].trim()
+        let wh = std.num.parse_f64(parts[2].trim()) ?? 0.0
+        let vv = std.num.parse_f64(parts[3].trim()) ?? 0.0
+        let cs = if parts.len() >= 5u64 { parts[4].trim() } else { "" }
+        if !mm.is_empty() && wh > 5.0 {
+            out.push(OemBatterySpec {
+                model_match: mm
+                pack_label: lbl
+                design_wh: wh
+                design_v: vv
+                cells: cs
+            })
+        }
+    }
+    out
+}
+
+pub fn match_oem_battery(
+    sys_model: str,
+    bat: BatteryInfo,
+    catalog: [OemBatterySpec],
+    manual_oem_wh: f64,
+) -> OemMatchResult {
+    if manual_oem_wh >= 10.0 {
+        return OemMatchResult {
+            matched: true
+            is_manual: true
+            label: "Manual OEM Spec (${fmt_f64_1(manual_oem_wh)} Wh)"
+            oem_wh: manual_oem_wh
+            oem_v: 0.0
+            cells: ""
+        }
+    }
+    let m_low = ascii_lower(sys_model)
+    let bat_v = bat.design_voltage_mv.to_f64() / 1000.0
+    let bat_wh = bat.design_capacity_mwh.to_f64() / 1000.0
+
+    let best_idx: u64 = 0u64
+    let found = false
+    let best_score: f64 = 1000000.0
+
+    for i in 0..catalog.len() {
+        let e = catalog[i]
+        let pat = ascii_lower(e.model_match)
+        if !m_low.contains(pat) { continue }
+        // Prioritize Design Voltage match (so a 15.2V 4S pack with lowered/spoofed DesignCapacity still matches 68Wh 4S!)
+        let v_diff = if bat_v > 2.0 && e.design_v > 2.0 {
+            let dv = bat_v - e.design_v
+            if dv < 0.0 { -dv } else { dv }
+        } else {
+            0.0
+        }
+        let wh_diff = if bat_wh > 1.0 {
+            let dw = bat_wh - e.design_wh
+            if dw < 0.0 { -dw } else { dw }
+        } else {
+            0.0
+        }
+        let score = v_diff * 50.0 + wh_diff
+        if !found || score < best_score {
+            best_score = score
+            best_idx = i
+            found = true
+        }
+    }
+
+    if found {
+        let e = catalog[best_idx]
+        OemMatchResult {
+            matched: true
+            is_manual: false
+            label: e.pack_label.clone()
+            oem_wh: e.design_wh
+            oem_v: e.design_v
+            cells: e.cells.clone()
+        }
+    } else {
+        OemMatchResult {}
+    }
+}
+
+pub fn verdict_grade_label(g: VerdictGrade) -> str {
+    match g {
+        VerdictGrade.Pending => "PENDING"
+        VerdictGrade.Pass => "PASS"
+        VerdictGrade.Warn => "WARN"
+        VerdictGrade.Fail => "FAIL"
+    }
+}
+
+pub fn compute_true_capacity_wh(integrated_wh: f64, start_pct: f64, current_pct: f64) -> f64 {
+    let dp = current_pct - start_pct
+    let abs_dp = if dp < 0.0 { -dp } else { dp }
+    if abs_dp < 1.5 || integrated_wh < 0.15 {
+        return 0.0
+    }
+    integrated_wh / (abs_dp / 100.0)
+}
+
+pub fn analyze_battery_verdict(
+    bat: BatteryInfo,
+    live: BatteryLive,
+    bt: BatteryTestSession,
+    oem: OemMatchResult,
+) -> BatteryVerdict {
+    let checks: Vec<VerdictCheck> = []
+
+    if !bat.present && !live.present {
+        checks.push(VerdictCheck {
+            name: "Battery Hardware"
+            grade: .Pending
+            reading: "Not Detected"
+            detail: "No Windows battery device reported (desktop or AC-only system)."
+        })
+        return BatteryVerdict {
+            overall: .Pending
+            headline: "No Battery Detected"
+            summary: "Connect a battery-equipped laptop to run charging and discharging diagnostics."
+            checks
+        }
+    }
+
+    // 1. Pack Capacity & Wear Health
+    if bat.present && bat.design_capacity_mwh > 0u64 {
+        let g: VerdictGrade = if bat.health_pct >= 80.0 {
+            .Pass
+        } else if bat.health_pct >= 60.0 {
+            .Warn
+        } else {
+            .Fail
+        }
+        let det = if g is .Pass {
+            "Healthy capacity (${bat.full_charge_mwh} / ${bat.design_capacity_mwh} mWh, ${fmt_f64_1(bat.wear_pct)}% wear)."
+        } else if g is .Warn {
+            "Noticeable wear (${fmt_f64_1(bat.wear_pct)}%) — runtime will be shorter than factory spec."
+        } else {
+            "Degraded pack (< 60% capacity) — replacement recommended."
+        }
+        checks.push(VerdictCheck {
+            name: "Pack Capacity & Wear"
+            grade: g
+            reading: "${fmt_f64_1(bat.health_pct)}% (${bat.health_grade})"
+            detail: det
+        })
+    } else {
+        checks.push(VerdictCheck {
+            name: "Pack Capacity & Wear"
+            grade: .Pending
+            reading: "Unknown"
+            detail: "Design capacity not reported by ACPI battery driver."
+        })
+    }
+
+    let pts = bt.points.view_of()
+    let n = pts.len()
+    let is_chg = bt.mode is .Charging
+    let is_load = bt.mode is .DischargingLoad
+    let has_session = bt.running || bt.completed || n >= 2u64
+
+    // 2. Curve Smoothness & Cliff Detection
+    if n < 2u64 {
+        checks.push(VerdictCheck {
+            name: "Level Curve & Cliff Check"
+            grade: .Pending
+            reading: "${n} sample(s)"
+            detail: "Need at least 2 recorded intervals to detect sudden percentage drops or jumps."
+        })
+    } else {
+        let max_drop: f64 = 0.0
+        let max_jump: f64 = 0.0
+        let max_abs: f64 = 0.0
+        let cliff_fail = false
+        let step_warn = false
+        let reversals: u64 = 0u64
+        for i in 1u64..n {
+            let dp = pts[i].level_pct - pts[i - 1u64].level_pct
+            let dt = pts[i].t_sec - pts[i - 1u64].t_sec
+            let abs_dp = if dp < 0.0 { -dp } else { dp }
+            if abs_dp > max_abs { max_abs = abs_dp }
+            if dp < 0.0 && (-dp) > max_drop { max_drop = -dp }
+            if dp > 0.0 && dp > max_jump { max_jump = dp }
+            if is_chg {
+                if dp >= 5.0 && dt <= 65.0 { cliff_fail = true }
+                else if dp >= 2.5 && dt <= 35.0 { step_warn = true }
+                if dp <= -1.0 { reversals += 1u64 }
+            } else {
+                if dp <= -5.0 && dt <= 65.0 { cliff_fail = true }
+                else if dp <= -2.5 && dt <= 35.0 { step_warn = true }
+                if dp >= 1.0 { reversals += 1u64 }
+            }
+        }
+        let cg: VerdictGrade = if cliff_fail {
+            .Fail
+        } else if step_warn || reversals > 0u64 {
+            .Warn
+        } else {
+            .Pass
+        }
+        let cread = if is_chg {
+            "Max jump +${fmt_f64_1(max_jump)}%"
+        } else {
+            "Max drop -${fmt_f64_1(max_drop)}%"
+        }
+        let cdet = if cliff_fail {
+            "Sudden cliff/jump detected (>= 5% in one interval) — indicates weak cell or fuel-gauge fault."
+        } else if reversals > 0u64 {
+            "Detected ${reversals} unexpected direction reversal(s) during test — check charger or battery gauge."
+        } else if step_warn {
+            "Large single-interval step (${fmt_f64_1(max_abs)}%) — monitor for fuel-gauge drift."
+        } else {
+            "Smooth, monotonic curve across ${n} intervals (max step ${fmt_f64_1(max_abs)}%)."
+        }
+        checks.push(VerdictCheck {
+            name: "Level Curve & Cliff Check"
+            grade: cg
+            reading: cread
+            detail: cdet
+        })
+    }
+
+    // 3. Power Delivery & Rate Stability
+    if !has_session {
+        checks.push(VerdictCheck {
+            name: "Power Delivery & Rate"
+            grade: .Pending
+            reading: "Idle"
+            detail: "Start a test to verify live wattage stability and charge/drain rate."
+        })
+    } else if is_chg {
+        let dropouts: u64 = 0u64
+        for i in 0..n {
+            if pts[i].level_pct < 78.0 && pts[i].rate_w < 0.5 {
+                dropouts += 1u64
+            }
+        }
+        let avg_w = bt.avg_rate_w
+        let cur_lvl = if n > 0u64 { pts[n - 1u64].level_pct } else { live.level_pct }
+        let pg: VerdictGrade = if !live.ac_online && bt.running {
+            .Warn
+        } else if dropouts >= 2u64 {
+            .Fail
+        } else if cur_lvl >= 78.0 && cur_lvl <= 85.0 && avg_w < 0.5 && live.ac_online {
+            .Pass
+        } else if cur_lvl >= 80.0 {
+            .Pass
+        } else if bt.elapsed_sec >= 20.0 && avg_w < 10.0 && bt.rate_pct_per_hr < 15.0 {
+            .Warn
+        } else if bt.rate_w_samples > 0u64 || n >= 2u64 {
+            .Pass
+        } else {
+            .Pending
+        }
+        let pread = "+${fmt_f64_1(avg_w)} W  |  +${fmt_f64_1(bt.rate_pct_per_hr)} %/hr"
+        let pdet = if !live.ac_online && bt.running {
+            "AC adapter is unplugged — connect charger to measure charging."
+        } else if dropouts >= 2u64 {
+            "${dropouts} power dropouts (< 0.5 W) below 78% — check charger, cable, or charging port."
+        } else if cur_lvl >= 78.0 && cur_lvl <= 85.0 && avg_w < 0.5 && live.ac_online {
+            "Holding steady near ${fmt_f64_0(cur_lvl)}% — normal BIOS/OEM charge preservation limit."
+        } else if cur_lvl >= 80.0 {
+            "Normal constant-voltage (CV) taper above 80% as battery approaches full."
+        } else if pg is .Warn {
+            "Slow charging below 80% (< 10 W / < 15 %/hr) — check adapter wattage or thermal limit."
+        } else if pg is .Pass {
+            "Steady constant-current charging within expected wattage."
+        } else {
+            "Sampling charging power..."
+        }
+        checks.push(VerdictCheck {
+            name: "Power Delivery & Rate"
+            grade: pg
+            reading: pread
+            detail: pdet
+        })
+    } else {
+        let abs_w = if bt.avg_rate_w < 0.0 { -bt.avg_rate_w } else { bt.avg_rate_w }
+        let pg: VerdictGrade = if live.ac_online && bt.running {
+            .Warn
+        } else if !is_load && bt.elapsed_sec >= 15.0 && abs_w > 22.0 {
+            .Warn
+        } else if bt.rate_w_samples > 0u64 || n >= 2u64 {
+            .Pass
+        } else {
+            .Pending
+        }
+        let pread = "-${fmt_f64_1(abs_w)} W  |  ${fmt_f64_1(bt.rate_pct_per_hr)} %/hr"
+        let pdet = if live.ac_online && bt.running {
+            "AC adapter is connected — unplug AC to benchmark true battery discharge."
+        } else if !is_load && pg is .Warn {
+            "High idle power draw (> 22 W) — check background apps, dGPU activity, or screen brightness."
+        } else if pg is .Pass {
+            if is_load {
+                "Sustained CPU load discharge power within expected envelope."
+            } else {
+                "Healthy idle/normal discharge power draw."
+            }
+        } else {
+            "Sampling discharge power..."
+        }
+        checks.push(VerdictCheck {
+            name: "Power Delivery & Rate"
+            grade: pg
+            reading: pread
+            detail: pdet
+        })
+    }
+
+    // 4. Pack Voltage Stability & Sag
+    let min_mv: u64 = 0u64
+    let max_mv: u64 = 0u64
+    let prev_mv: u64 = 0u64
+    let max_drop_mv: u64 = 0u64
+    let v_cnt: u64 = 0u64
+    for i in 0..n {
+        let mv = pts[i].voltage_mv
+        if mv > 0u64 {
+            if v_cnt == 0u64 {
+                min_mv = mv
+                max_mv = mv
+            } else {
+                if mv < min_mv { min_mv = mv }
+                if mv > max_mv { max_mv = mv }
+                if prev_mv > mv {
+                    let drop = prev_mv - mv
+                    if drop > max_drop_mv { max_drop_mv = drop }
+                }
+            }
+            prev_mv = mv
+            v_cnt += 1u64
+        }
+    }
+    if v_cnt < 2u64 {
+        let vread = if live.voltage_mv > 0u64 { "${fmt_f64_2(live.voltage_mv.to_f64() / 1000.0)} V" } else { "N/A" }
+        checks.push(VerdictCheck {
+            name: "Voltage Stability & Sag"
+            grade: .Pending
+            reading: vread
+            detail: "Need at least 2 interval voltage readings to check for load sag or instability."
+        })
+    } else {
+        let min_v = min_mv.to_f64() / 1000.0
+        let max_v = max_mv.to_f64() / 1000.0
+        let drop_v = max_drop_mv.to_f64() / 1000.0
+        let vg: VerdictGrade = if is_chg {
+            if drop_v >= 0.8 { .Warn } else { .Pass }
+        } else {
+            if drop_v >= 1.5 { .Fail } else if drop_v >= 0.9 { .Warn } else { .Pass }
+        }
+        let vdet = if vg is .Fail {
+            "Severe voltage sag (-${fmt_f64_2(drop_v)} V step) — indicates high internal resistance / worn cells."
+        } else if vg is .Warn {
+            if is_chg {
+                "Voltage dipped -${fmt_f64_2(drop_v)} V during charging — check adapter stability."
+            } else {
+                "Moderate voltage dip (-${fmt_f64_2(drop_v)} V step) — watch for early shutdowns under heavy load."
+            }
+        } else {
+            "Stable pack voltage across session (max step dip ${fmt_f64_2(drop_v)} V)."
+        }
+        checks.push(VerdictCheck {
+            name: "Voltage Stability & Sag"
+            grade: vg
+            reading: "${fmt_f64_2(min_v)} V - ${fmt_f64_2(max_v)} V"
+            detail: vdet
+        })
+    }
+
+    // 5. Runtime / Time-to-Full Projection
+    if !has_session {
+        checks.push(VerdictCheck {
+            name: if is_chg { "Charge-Time Projection" } else { "Runtime Projection (100%->0%)" }
+            grade: .Pending
+            reading: "Calculating..."
+            detail: "Run test for >= 15s to project full charge time or full runtime."
+        })
+    } else if is_chg {
+        let tf = bt.est_time_to_full_sec
+        let cur_lvl = if n > 0u64 { pts[n - 1u64].level_pct } else { live.level_pct }
+        if cur_lvl >= 99.5 {
+            checks.push(VerdictCheck {
+                name: "Charge-Time Projection"
+                grade: .Pass
+                reading: "Full (100%)"
+                detail: "Battery reached full charge cleanly."
+            })
+        } else if tf <= 0 {
+            checks.push(VerdictCheck {
+                name: "Charge-Time Projection"
+                grade: .Pending
+                reading: "Calculating..."
+                detail: "Waiting for measurable charge delta or live wattage."
+            })
+        } else {
+            let tg: VerdictGrade = if cur_lvl < 80.0 && tf > 21600 { .Warn } else { .Pass }
+            checks.push(VerdictCheck {
+                name: "Charge-Time Projection"
+                grade: tg
+                reading: fmt_runtime_sec(tf)
+                detail: if tg is .Warn { "Very slow projected time to full (> 6h) — verify charger output." } else { "Projected time to 100% is within normal range." }
+            })
+        }
+    } else {
+        let frt = bt.est_full_runtime_sec
+        if frt <= 0 {
+            checks.push(VerdictCheck {
+                name: "Runtime Projection (100%->0%)"
+                grade: .Pending
+                reading: "Calculating..."
+                detail: "Waiting for measurable discharge delta or live wattage."
+            })
+        } else {
+            let min_ok: i64 = if is_load { 2400 } else { 7200 }
+            let rg: VerdictGrade = if frt < min_ok { .Warn } else { .Pass }
+            checks.push(VerdictCheck {
+                name: "Runtime Projection (100%->0%)"
+                grade: rg
+                reading: fmt_runtime_sec(frt)
+                detail: if rg is .Warn {
+                    if is_load { "Very short load runtime (< 40 min full cycle)." } else { "Short projected idle runtime (< 2h full cycle) — check power draw or wear." }
+                } else {
+                    "Projected full-cycle runtime is healthy for this mode."
+                }
+            })
+        }
+    }
+
+    // 6. Measured Energy Integration vs. BMS Reported Capacity (Spoof / Calibration Check)
+    let abs_dp = if bt.current_pct >= bt.start_pct { bt.current_pct - bt.start_pct } else { bt.start_pct - bt.current_pct }
+    let true_wh = if bt.est_true_full_wh > 0.1 {
+        bt.est_true_full_wh
+    } else {
+        compute_true_capacity_wh(bt.integrated_wh, bt.start_pct, bt.current_pct)
+    }
+    let bms_full_wh = bat.full_charge_mwh.to_f64() / 1000.0
+    if !has_session || true_wh <= 0.1 {
+        checks.push(VerdictCheck {
+            name: "Measured Wh vs. BMS Capacity"
+            grade: .Pending
+            reading: "${fmt_f64_2(bt.integrated_wh)} Wh logged"
+            detail: "Needs >= 1.5% level change with live wattage to verify real Wh against BMS Full/Design capacity."
+        })
+    } else if bms_full_wh <= 0.1 {
+        checks.push(VerdictCheck {
+            name: "Measured Wh vs. BMS Capacity"
+            grade: .Pass
+            reading: "Est. ${fmt_f64_1(true_wh)} Wh true"
+            detail: "Integrated ${fmt_f64_2(bt.integrated_wh)} Wh over ${fmt_f64_1(abs_dp)}% change."
+        })
+    } else {
+        let ratio_pct = (true_wh / bms_full_wh) * 100.0
+        let eg: VerdictGrade = if abs_dp >= 5.0 && (ratio_pct < 70.0 || ratio_pct > 130.0) {
+            .Fail
+        } else if ratio_pct < 85.0 || ratio_pct > 115.0 {
+            .Warn
+        } else {
+            .Pass
+        }
+        let eread = "Est. ${fmt_f64_1(true_wh)} Wh (${fmt_f64_0(ratio_pct)}% of BMS)"
+        let edet = if eg is .Fail {
+            "Major mismatch vs BMS Full (${fmt_f64_1(bms_full_wh)} Wh) across ${fmt_f64_1(abs_dp)}% change — possible uncalibrated, degraded, or modified BMS capacity."
+        } else if eg is .Warn {
+            "Moderate mismatch vs BMS Full (${fmt_f64_1(bms_full_wh)} Wh) — run a longer discharge (>= 10%) or recalibrate fuel gauge."
+        } else {
+            "Real integrated energy (${fmt_f64_2(bt.integrated_wh)} Wh) agrees closely with BMS Full (${fmt_f64_1(bms_full_wh)} Wh)."
+        }
+        checks.push(VerdictCheck {
+            name: "Measured Wh vs. BMS Capacity"
+            grade: eg
+            reading: eread
+            detail: edet
+        })
+    }
+
+    // 7. OEM Spec & Anti-Tamper Match
+    if !oem.matched || oem.oem_wh <= 5.0 {
+        checks.push(VerdictCheck {
+            name: "OEM Spec Match"
+            grade: .Pending
+            reading: "No OEM spec set"
+            detail: "Select or enter your battery label's OEM Wh (e.g. 68 Wh) or add your model to oem_batteries.txt."
+        })
+    } else {
+        let bms_des_wh = bat.design_capacity_mwh.to_f64() / 1000.0
+        let bat_v = bat.design_voltage_mv.to_f64() / 1000.0
+        let des_ratio = if bms_des_wh > 0.1 { (bms_des_wh / oem.oem_wh) * 100.0 } else { 0.0 }
+        let v_mismatch = oem.oem_v > 2.0 && bat_v > 2.0 && ((bat_v - oem.oem_v) > 1.2 || (oem.oem_v - bat_v) > 1.2)
+        let og: VerdictGrade = if bms_des_wh <= 0.1 {
+            .Pending
+        } else if des_ratio < 80.0 || des_ratio > 115.0 || v_mismatch {
+            .Fail
+        } else if des_ratio < 92.0 || des_ratio > 108.0 {
+            .Warn
+        } else {
+            .Pass
+        }
+        let true_vs_oem = if true_wh > 0.1 {
+            "  |  True Health vs OEM: ${fmt_f64_1((true_wh / oem.oem_wh) * 100.0)}%"
+        } else if bms_full_wh > 0.1 {
+            "  |  Full vs OEM: ${fmt_f64_1((bms_full_wh / oem.oem_wh) * 100.0)}%"
+        } else {
+            ""
+        }
+        let oread = "${fmt_f64_1(bms_des_wh)} / ${fmt_f64_1(oem.oem_wh)} Wh (${fmt_f64_0(des_ratio)}%)"
+        let odet = if og is .Fail {
+            if v_mismatch {
+                "Design Voltage (${fmt_f64_2(bat_v)} V) does not match ${oem.label} (${fmt_f64_2(oem.oem_v)} V) — wrong cell count or aftermarket pack."
+            } else {
+                "BMS Design (${fmt_f64_1(bms_des_wh)} Wh) does NOT match OEM ${fmt_f64_1(oem.oem_wh)} Wh (${fmt_f64_0(des_ratio)}%) — undersized aftermarket or modified BMS EEPROM!${true_vs_oem}"
+            }
+        } else if og is .Warn {
+            "BMS Design differs slightly from OEM ${fmt_f64_1(oem.oem_wh)} Wh (${oem.label}).${true_vs_oem}"
+        } else if og is .Pass {
+            "BMS Design matches ${oem.label}.${true_vs_oem}"
+        } else {
+            "Waiting for battery design capacity reading."
+        }
+        checks.push(VerdictCheck {
+            name: "OEM Spec Match"
+            grade: og
+            reading: oread
+            detail: odet
+        })
+    }
+
+    // Aggregate overall grade
+    let any_fail = false
+    let any_warn = false
+    let active_passes: u64 = 0u64
+    for i in 0..checks.len() {
+        match checks[i].grade {
+            VerdictGrade.Fail => any_fail = true
+            VerdictGrade.Warn => any_warn = true
+            VerdictGrade.Pass => {
+                if i > 0u64 { active_passes += 1u64 }
+            }
+            VerdictGrade.Pending => ()
+        }
+    }
+
+    let overall: VerdictGrade = if any_fail {
+        .Fail
+    } else if any_warn {
+        .Warn
+    } else if active_passes >= 2u64 {
+        .Pass
+    } else {
+        .Pending
+    }
+
+    let (headline, summary) = match overall {
+        VerdictGrade.Fail => (
+            "FAIL — Battery or Charging Fault Detected",
+            "One or more critical checks failed (severe wear, level cliff, power dropouts, or voltage sag). Inspect flagged checks below.",
+        )
+        VerdictGrade.Warn => (
+            "WARNING — Abnormal Behavior or Wear Detected",
+            "Battery is operating with warnings (slow charging, elevated drain, moderate wear, or voltage dip). Review highlighted items below.",
+        )
+        VerdictGrade.Pass => (
+            if is_chg { "PASS — Battery Charging Normally" } else { "PASS — Battery Discharging Normally" },
+            "All active checks passed: steady power delivery, smooth level curve, stable pack voltage, and healthy capacity.",
+        )
+        VerdictGrade.Pending => (
+            if bt.running { "ANALYZING — Collecting Interval Samples..." } else { "READY — Start Test for Live Verdict" },
+            "Record at least 2 intervals (15s+) to verify level curve smoothness, power stability, voltage sag, and projected runtime.",
+        )
+    }
+
+    BatteryVerdict {
+        overall
+        headline
+        summary
+        checks
     }
 }
 

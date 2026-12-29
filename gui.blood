@@ -79,32 +79,72 @@ priv fn draw_hwinfo_warning_banner(s: AppState, mut v: ui.View<Msg>) {
                 v.text("m", s.hwinfo_launch.message, m_st)
             }
             v.row("btns", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                sharp_button(mut v, "hw_retry", if is_missing { "Re-Check HWiNFO64" } else { "Launch / Retry" }, SharpBtnSpec { kind: .Primary, state: .Enabled, size: .Sm }, Msg.RetryHwinfo)
-                sharp_button(mut v, "hw_dim", "Dismiss", SharpBtnSpec { kind: .Secondary, state: .Enabled, size: .Sm }, Msg.DismissHwinfoWarn)
+                sharp_button(mut v, "hw_retry", if is_missing { "Re-Check HWiNFO64" } else { "Launch / Retry" }, SharpBtnSpec { kind: .Primary, state: .Enabled, size: .Sm, icon: "arrow.clockwise" }, Msg.RetryHwinfo)
+                sharp_button(mut v, "hw_dim", "Dismiss", SharpBtnSpec { kind: .Secondary, state: .Enabled, size: .Sm, icon: "xmark" }, Msg.DismissHwinfoWarn)
             }
         }
     }
 }
 
-priv fn draw_win_ctrl_btn(mut v: ui.View<Msg>, key: str, glyph: str, danger: bool, move msg: Msg) {
-    let (bg, hover, pressed, fg) = if danger {
+@derive(Copy, Eq)
+priv enum WinCtrlKind {
+    Minimize
+    Maximize
+    Restore
+    Close
+}
+
+priv fn draw_win_ctrl_btn(mut v: ui.View<Msg>, key: str, kind: WinCtrlKind, move msg: Msg) {
+    let is_close = kind is .Close
+    let (bg, hover, pressed, fg) = if is_close {
         (p_red_btn(), p_red_hover(), p_red_pressed(), p_white())
     } else {
         (p_surface(), p_surface_hover(), p_surface_pressed(), p_text())
     }
     let st = v.style(ui.Style {
-        font: ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, .Center)
         bg: .Some(bg)
         hover_bg: .Some(hover)
         pressed_bg: .Some(pressed)
-        color: .Some(fg)
         border: .Some(p_border())
         border_w: 1.0
         radius: 0.0
         pad: ui.Insets.all(0.0)
         opacity: 1.0
     })
-    v.button_box(key, glyph, .Fixed { pt: 46.0 }, .Fixed { pt: 40.0 }, st, move msg)
+    v.row(key, ui.Box { w: .Fixed { pt: 46.0 }, h: .Fixed { pt: 40.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.canvas_static("ic", ui.Size { w: 12.0, h: 12.0 }) { mut c =>
+            let st1 = ui.canvas.StrokeStyle { width: 1.5, ink: fg }
+            match kind {
+                WinCtrlKind.Minimize => {
+                    c.line(ui.canvas.Pt.new(1.0, 6.0), ui.canvas.Pt.new(11.0, 6.0), st1)
+                }
+                WinCtrlKind.Maximize => {
+                    c.line(ui.canvas.Pt.new(1.5, 1.5), ui.canvas.Pt.new(10.5, 1.5), st1)
+                    c.line(ui.canvas.Pt.new(10.5, 1.5), ui.canvas.Pt.new(10.5, 10.5), st1)
+                    c.line(ui.canvas.Pt.new(10.5, 10.5), ui.canvas.Pt.new(1.5, 10.5), st1)
+                    c.line(ui.canvas.Pt.new(1.5, 10.5), ui.canvas.Pt.new(1.5, 1.5), st1)
+                }
+                WinCtrlKind.Restore => {
+                    // Front square (1.5..8.5, 3.5..10.5)
+                    c.line(ui.canvas.Pt.new(1.5, 3.5), ui.canvas.Pt.new(8.5, 3.5), st1)
+                    c.line(ui.canvas.Pt.new(8.5, 3.5), ui.canvas.Pt.new(8.5, 10.5), st1)
+                    c.line(ui.canvas.Pt.new(8.5, 10.5), ui.canvas.Pt.new(1.5, 10.5), st1)
+                    c.line(ui.canvas.Pt.new(1.5, 10.5), ui.canvas.Pt.new(1.5, 3.5), st1)
+                    // Back upper-right L-corner (3.5..10.5, 1.5..8.5)
+                    c.line(ui.canvas.Pt.new(3.5, 3.5), ui.canvas.Pt.new(3.5, 1.5), st1)
+                    c.line(ui.canvas.Pt.new(3.5, 1.5), ui.canvas.Pt.new(10.5, 1.5), st1)
+                    c.line(ui.canvas.Pt.new(10.5, 1.5), ui.canvas.Pt.new(10.5, 8.5), st1)
+                    c.line(ui.canvas.Pt.new(10.5, 8.5), ui.canvas.Pt.new(8.5, 8.5), st1)
+                }
+                WinCtrlKind.Close => {
+                    let stx = ui.canvas.StrokeStyle { width: 1.6, ink: fg }
+                    c.line(ui.canvas.Pt.new(1.5, 1.5), ui.canvas.Pt.new(10.5, 10.5), stx)
+                    c.line(ui.canvas.Pt.new(10.5, 1.5), ui.canvas.Pt.new(1.5, 10.5), stx)
+                }
+            }
+        }
+    }
 }
 
 priv fn draw_custom_titlebar(s: AppState, mut v: ui.View<Msg>) {
@@ -120,6 +160,7 @@ priv fn draw_custom_titlebar(s: AppState, mut v: ui.View<Msg>) {
         v.row("tb_drag", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 10.0, style: drag_st }) { mut v =>
             let acc_st = v.style(ui.Style { bg: .Some(p_accent()), radius: 0.0, opacity: 1.0 })
             v.rect("tb_acc", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fixed { pt: 20.0 }, style: acc_st })
+            v.system_symbol("tb_ic", "memorychip", 16.0, 14.0, 1u8, .Color { color: p_accent_border() })
             let t_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
             v.text("tb_title", "Blood Hardware Stress & Diagnostic Suite", t_st)
             let sub_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(p_muted()), opacity: 1.0 })
@@ -131,42 +172,44 @@ priv fn draw_custom_titlebar(s: AppState, mut v: ui.View<Msg>) {
             v.text("tb_sub", sub_txt, sub_st)
         }
 
-        // Right side: fixed-width HTCLIENT action buttons (386pt) + native-aligned window controls (138pt)
+        // Right side: fixed-width HTCLIENT action buttons (446pt) + native-aligned window controls (138pt)
         v.row("tb_right", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 0.0 }) { mut v =>
             let act_st = v.style(ui.Style { pad: ui.Insets { top: 0.0, right: 10.0, bottom: 0.0, left: 0.0 }, radius: 0.0, opacity: 1.0 })
-            v.row("tb_acts", ui.Box { w: .Fixed { pt: 386.0 }, h: .Fill, align: .Center, justify: .End, gap: 6.0, style: act_st }) { mut v =>
+            v.row("tb_acts", ui.Box { w: .Fixed { pt: 446.0 }, h: .Fill, align: .Center, justify: .End, gap: 6.0, style: act_st }) { mut v =>
                 let busy = s.running || s.bat_test.running
                 let run_state: SharpBtnState = if busy { .Disabled } else { .Enabled }
                 let stop_state: SharpBtnState = if s.running { .Enabled } else { .Disabled }
-                sharp_button(mut v, "run_full", "Run Full Suite", SharpBtnSpec { kind: .Primary, state: run_state, size: .Sm, fixed_w: 108.0 }, Msg.StartSuite { preset: .FullSuite })
-                sharp_button(mut v, "run_quick", "Quick Suite", SharpBtnSpec { kind: .Secondary, state: run_state, size: .Sm, fixed_w: 88.0 }, Msg.StartSuite { preset: .QuickSuite })
-                sharp_button(mut v, "stop", "Stop", SharpBtnSpec { kind: .Danger, state: stop_state, size: .Sm, fixed_w: 58.0 }, Msg.StopSuite)
-                sharp_button(mut v, "export", "Export HTML", SharpBtnSpec { kind: .Secondary, state: .Enabled, size: .Sm, fixed_w: 94.0 }, Msg.ExportReport)
+                sharp_button(mut v, "run_full", "Run Full Suite", SharpBtnSpec { kind: .Primary, state: run_state, size: .Sm, fixed_w: 122.0, icon: "play.fill" }, Msg.RequestStartSuite { preset: .FullSuite })
+                sharp_button(mut v, "run_quick", "Quick Suite", SharpBtnSpec { kind: .Secondary, state: run_state, size: .Sm, fixed_w: 104.0, icon: "bolt" }, Msg.RequestStartSuite { preset: .QuickSuite })
+                sharp_button(mut v, "stop", "Stop", SharpBtnSpec { kind: .Danger, state: stop_state, size: .Sm, fixed_w: 72.0, icon: "stop.fill" }, Msg.StopSuite)
+                sharp_button(mut v, "export", "Export HTML", SharpBtnSpec { kind: .Secondary, state: .Enabled, size: .Sm, fixed_w: 112.0, icon: "square.and.arrow.down" }, Msg.ExportReport)
             }
             v.row("tb_win", ui.Box { w: .Fixed { pt: 138.0 }, h: .Fill, align: .Center, gap: 0.0 }) { mut v =>
-                draw_win_ctrl_btn(mut v, "w_min", "−", false, Msg.WinMinimize)
-                draw_win_ctrl_btn(mut v, "w_max", if s.win_maximized { "▣" } else { "□" }, false, Msg.WinMaxRestore)
-                draw_win_ctrl_btn(mut v, "w_cls", "×", true, Msg.Quit)
+                draw_win_ctrl_btn(mut v, "w_min", .Minimize, Msg.WinMinimize)
+                draw_win_ctrl_btn(mut v, "w_max", if s.win_maximized { .Restore } else { .Maximize }, Msg.WinMaxRestore)
+                draw_win_ctrl_btn(mut v, "w_cls", .Close, Msg.Quit)
             }
         }
     }
     sharp_divider_h(mut v, "tb_div")
 }
 
-priv fn draw_running_strip(s: AppState, mut v: ui.View<Msg>) {
+priv fn draw_bottom_progress_bar(s: AppState, mut v: ui.View<Msg>) {
     if !s.running || s.total_plan_sec <= 0.0 { return }
+    sharp_divider_h(mut v, "bot_div")
     let strip_st = v.style(ui.Style {
         bg: .Some(p_surface())
-        border: .Some(p_border())
-        border_w: 1.0
         radius: 0.0
-        pad: ui.Insets.xy(12.0, 8.0)
+        pad: ui.Insets.xy(14.0, 9.0)
         opacity: 1.0
     })
-    v.col("run_strip", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: strip_st }) { mut v =>
+    v.col("run_strip_bottom", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: strip_st }) { mut v =>
         v.row("rs_top", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
-            let st_txt = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(p_text()), opacity: 1.0 })
-            v.text("status", "[RUNNING] ${s.status_line}", st_txt)
+            v.row("rs_left", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                v.system_symbol("rs_ic", "bolt.fill", 14.0, 12.0, 1u8, .Color { color: p_accent_border() })
+                let st_txt = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(p_text()), opacity: 1.0 })
+                v.text("status", "[RUNNING] ${s.status_line}", st_txt)
+            }
             let pct = std.num.clamp<f64>((s.suite_elapsed_sec / s.total_plan_sec) * 100.0, 0.0, 100.0)
             let step_str = "Phase ${s.phase_idx + 1u64}/${s.plan.len()}  |  ${fmt_f64_0(s.suite_elapsed_sec)}s / ${fmt_f64_0(s.total_plan_sec)}s (${fmt_f64_0(pct)}%)"
             let prog_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(p_sky()), opacity: 1.0 })
@@ -247,12 +290,11 @@ priv fn draw_dashboard_tab(s: AppState, mut v: ui.View<Msg>) {
         v.text("qlbl", "INDIVIDUAL STRESS WORKLOADS:", qlbl_st)
         v.row("qbtns", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
             let st_b: SharpBtnState = if s.running || s.bat_test.running { .Disabled } else { .Enabled }
-            let spec = SharpBtnSpec { kind: .Secondary, state: st_b, size: .Sm }
-            sharp_button(mut v, "b_cpu", "CPU (20s)", spec, Msg.StartSuite { preset: .CpuOnly })
-            sharp_button(mut v, "b_mem", "Memory (20s)", spec, Msg.StartSuite { preset: .MemOnly })
-            sharp_button(mut v, "b_disk", "Disk NVMe (20s)", spec, Msg.StartSuite { preset: .DiskOnly })
-            sharp_button(mut v, "b_gpu", "GPU D3D11 (20s)", spec, Msg.StartSuite { preset: .GpuOnly })
-            sharp_button(mut v, "b_comb", "Combined (25s)", spec, Msg.StartSuite { preset: .CombinedOnly })
+            sharp_button(mut v, "b_cpu", "CPU (20s)", SharpBtnSpec { kind: .Secondary, state: st_b, size: .Sm, icon: "memorychip" }, Msg.RequestStartSuite { preset: .CpuOnly })
+            sharp_button(mut v, "b_mem", "Memory (20s)", SharpBtnSpec { kind: .Secondary, state: st_b, size: .Sm, icon: "rectangle.stack" }, Msg.RequestStartSuite { preset: .MemOnly })
+            sharp_button(mut v, "b_disk", "Disk NVMe (20s)", SharpBtnSpec { kind: .Secondary, state: st_b, size: .Sm, icon: "tray" }, Msg.RequestStartSuite { preset: .DiskOnly })
+            sharp_button(mut v, "b_gpu", "GPU D3D11 (20s)", SharpBtnSpec { kind: .Secondary, state: st_b, size: .Sm, icon: "display" }, Msg.RequestStartSuite { preset: .GpuOnly })
+            sharp_button(mut v, "b_comb", "Combined (25s)", SharpBtnSpec { kind: .Secondary, state: st_b, size: .Sm, icon: "bolt.fill" }, Msg.RequestStartSuite { preset: .CombinedOnly })
         }
     }
 
@@ -399,9 +441,9 @@ priv fn draw_battery_test_tab(s: AppState, mut v: ui.View<Msg>) {
             }
             v.row("bt_btns", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
                 let can_start = !s.running && !bt.running && bl.present
-                sharp_button(mut v, "bt_start", "Start Battery Test", SharpBtnSpec { kind: .Primary, state: if can_start { .Enabled } else { .Disabled }, size: .Md }, Msg.StartBatteryTest)
-                sharp_button(mut v, "bt_stop", "Stop Test", SharpBtnSpec { kind: .Danger, state: if bt.running { .Enabled } else { .Disabled }, size: .Md }, Msg.StopBatteryTest)
-                sharp_button(mut v, "bt_clear", "Clear Log", SharpBtnSpec { kind: .Secondary, state: if bt.running || bt.points.len() == 0u64 { .Disabled } else { .Enabled }, size: .Md }, Msg.ClearBatteryTest)
+                sharp_button(mut v, "bt_start", "Start Battery Test", SharpBtnSpec { kind: .Primary, state: if can_start { .Enabled } else { .Disabled }, size: .Md, icon: "play.fill" }, Msg.StartBatteryTest)
+                sharp_button(mut v, "bt_stop", "Stop Test", SharpBtnSpec { kind: .Danger, state: if bt.running { .Enabled } else { .Disabled }, size: .Md, icon: "stop.fill" }, Msg.StopBatteryTest)
+                sharp_button(mut v, "bt_clear", "Clear Log", SharpBtnSpec { kind: .Secondary, state: if bt.running || bt.points.len() == 0u64 { .Disabled } else { .Enabled }, size: .Md, icon: "trash" }, Msg.ClearBatteryTest)
             }
         }
 
@@ -415,7 +457,8 @@ priv fn draw_battery_test_tab(s: AppState, mut v: ui.View<Msg>) {
                     BatteryTestMode.DischargingLoad => 2u64
                 }
                 let mode_labels: [str; 3] = ["Charging", "Discharging (Idle)", "Discharging (CPU Load)"]
-                sharp_tabs(mut v, "bt_mode", mode_labels, mode_idx) { idx =>
+                let mode_icons: [str; 3] = ["bolt.fill", "clock", "memorychip"]
+                sharp_tabs_icons(mut v, "bt_mode", mode_labels, mode_icons, mode_idx) { idx =>
                     let m: BatteryTestMode = match idx {
                         0u64 => .Charging
                         1u64 => .DischargingIdle
@@ -434,7 +477,8 @@ priv fn draw_battery_test_tab(s: AppState, mut v: ui.View<Msg>) {
                     _ => 3u64
                 }
                 let int_labels: [str; 4] = ["5s", "15s", "30s", "60s"]
-                sharp_tabs(mut v, "bt_int", int_labels, int_idx) { idx =>
+                let int_icons: [str; 4] = ["timer", "timer", "timer", "timer"]
+                sharp_tabs_icons(mut v, "bt_int", int_labels, int_icons, int_idx) { idx =>
                     let sec: u64 = match idx {
                         0u64 => 5u64
                         1u64 => 15u64
@@ -443,6 +487,35 @@ priv fn draw_battery_test_tab(s: AppState, mut v: ui.View<Msg>) {
                     }
                     Msg.SetBatteryInterval { sec }
                 }
+            }
+        }
+
+        // OEM Battery Spec Target bar (Auto-matched from oem_batteries.txt or manual Wh override)
+        v.row("oem_row", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+            v.row("oem_l", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                let ol_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD), color: .Some(p_muted()), opacity: 1.0 })
+                v.text("ol", "OEM SPEC:", ol_st)
+                let cur_m = s.oem_manual_wh
+                let is_auto = cur_m < 10.0
+                sharp_button(mut v, "om_auto", "Auto", SharpBtnSpec { kind: .Secondary, state: if is_auto { .Selected } else { .Enabled }, size: .Sm }, Msg.SetOemWh { wh_x10: 0u64 })
+                sharp_button(mut v, "om_42", "42Wh", SharpBtnSpec { kind: .Secondary, state: if !is_auto && cur_m > 41.5 && cur_m < 42.5 { .Selected } else { .Enabled }, size: .Sm }, Msg.SetOemWh { wh_x10: 420u64 })
+                sharp_button(mut v, "om_51", "51Wh", SharpBtnSpec { kind: .Secondary, state: if !is_auto && cur_m > 50.5 && cur_m < 51.5 { .Selected } else { .Enabled }, size: .Sm }, Msg.SetOemWh { wh_x10: 510u64 })
+                sharp_button(mut v, "om_63", "63Wh", SharpBtnSpec { kind: .Secondary, state: if !is_auto && cur_m > 62.5 && cur_m < 63.5 { .Selected } else { .Enabled }, size: .Sm }, Msg.SetOemWh { wh_x10: 630u64 })
+                sharp_button(mut v, "om_68", "68Wh", SharpBtnSpec { kind: .Secondary, state: if !is_auto && cur_m > 67.5 && cur_m < 68.5 { .Selected } else { .Enabled }, size: .Sm }, Msg.SetOemWh { wh_x10: 680u64 })
+                sharp_button(mut v, "om_86", "86Wh", SharpBtnSpec { kind: .Secondary, state: if !is_auto && cur_m > 85.5 && cur_m < 86.5 { .Selected } else { .Enabled }, size: .Sm }, Msg.SetOemWh { wh_x10: 860u64 })
+                sharp_button(mut v, "om_97", "97Wh", SharpBtnSpec { kind: .Secondary, state: if !is_auto && cur_m > 96.5 && cur_m < 97.5 { .Selected } else { .Enabled }, size: .Sm }, Msg.SetOemWh { wh_x10: 970u64 })
+                sharp_button(mut v, "om_dn", "1Wh", SharpBtnSpec { kind: .Secondary, state: .Enabled, size: .Sm, icon: "minus" }, Msg.StepOemWh { delta_x10: -10 })
+                sharp_button(mut v, "om_up", "1Wh", SharpBtnSpec { kind: .Secondary, state: .Enabled, size: .Sm, icon: "plus" }, Msg.StepOemWh { delta_x10: 10 })
+            }
+            v.row("oem_r", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                let om = s.oem_match
+                let om_lbl = if om.matched {
+                    if om.is_manual { "OEM: ${fmt_f64_1(om.oem_wh)} Wh (MANUAL)" } else { "OEM: ${om.label} (${fmt_f64_1(om.oem_v)}V ${om.cells})" }
+                } else {
+                    "OEM: NOT IN CATALOG"
+                }
+                sharp_badge(mut v, "om_b", om_lbl, if om.matched { .Info } else { .Neutral })
+                sharp_button(mut v, "om_rel", "Reload", SharpBtnSpec { kind: .Secondary, state: .Enabled, size: .Sm, icon: "arrow.clockwise" }, Msg.ReloadOemCatalog)
             }
         }
 
@@ -547,6 +620,135 @@ priv fn draw_battery_test_tab(s: AppState, mut v: ui.View<Msg>) {
         })
     }
 
+    // Measured Energy Integration & True Pack Capacity Verification row
+    let energy_cols: [ui.GridTrack; 2] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }]
+    v.grid("bt_energy_kpis", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, energy_cols) { mut v =>
+        let bms_delta_mwh = if bt.started_at.is_empty() {
+            0u64
+        } else if bl.capacity_mwh >= bt.start_mwh {
+            bl.capacity_mwh - bt.start_mwh
+        } else {
+            bt.start_mwh - bl.capacity_mwh
+        }
+        let bms_delta_wh = bms_delta_mwh.to_f64() / 1000.0
+        let int_lbl = if bt.mode is .Charging { "MEASURED ENERGY CHARGED (INT. Wh)" } else { "MEASURED ENERGY DELIVERED (INT. Wh)" }
+        let int_det = if bt.integrated_sec > 0.5 {
+            "BMS delta: ${fmt_f64_2(bms_delta_wh)} Wh (${bms_delta_mwh} mWh)  |  ${fmt_f64_0(bt.integrated_sec)}s integrated"
+        } else {
+            "Integrates live Watts over time (integral P dt)"
+        }
+        draw_kpi_card(mut v, "bk_ewh", KpiSpec {
+            label: int_lbl
+            value: "${fmt_f64_2(bt.integrated_wh)} Wh"
+            detail: int_det
+            accent: p_cyan()
+        })
+
+        let bms_full_wh = s.battery.full_charge_mwh.to_f64() / 1000.0
+        let bms_des_wh = s.battery.design_capacity_mwh.to_f64() / 1000.0
+        let oem_wh = if s.oem_match.matched && s.oem_match.oem_wh > 5.0 { s.oem_match.oem_wh } else { bms_des_wh }
+        let true_val = if bt.est_true_full_wh > 0.1 {
+            let mwh = (bt.est_true_full_wh * 1000.0).to_u64()
+            "${fmt_f64_1(bt.est_true_full_wh)} Wh (${fmt_u64_commas(mwh)} mWh)"
+        } else {
+            "Waiting (>= 1.5% delta)"
+        }
+        let true_det = if bt.est_true_full_wh > 0.1 && bms_full_wh > 0.1 {
+            let vs_bms = (bt.est_true_full_wh / bms_full_wh) * 100.0
+            let vs_oem = if oem_wh > 0.1 { (bt.est_true_full_wh / oem_wh) * 100.0 } else { 0.0 }
+            "vs BMS ${fmt_f64_0(vs_bms)}%  |  True Health vs ${fmt_f64_1(oem_wh)}Wh OEM: ${fmt_f64_1(vs_oem)}%"
+        } else {
+            "BMS Full ${fmt_f64_1(bms_full_wh)} Wh  |  OEM Spec ${fmt_f64_1(oem_wh)} Wh"
+        }
+        let true_acc = if bt.est_true_full_wh > 0.1 && bms_full_wh > 0.1 {
+            let r = (bt.est_true_full_wh / bms_full_wh) * 100.0
+            if r < 70.0 || r > 130.0 { p_red() } else if r < 85.0 || r > 115.0 { p_amber() } else { p_green() }
+        } else {
+            p_sky()
+        }
+        draw_kpi_card(mut v, "bk_true", KpiSpec {
+            label: "EST. TRUE PACK CAPACITY (FROM REAL Wh)"
+            value: true_val
+            detail: true_det
+            accent: true_acc
+        })
+    }
+
+    // Automatic Battery Health & Charge/Discharge Verdict Panel
+    let verdict = analyze_battery_verdict(s.battery, bl, bt, s.oem_match)
+    let (v_bar_col, v_tone, v_icon) = match verdict.overall {
+        VerdictGrade.Pass => (p_green(), SharpTone.Ok, "checkmark.circle.fill")
+        VerdictGrade.Warn => (p_amber(), SharpTone.Warn, "exclamationmark.triangle.fill")
+        VerdictGrade.Fail => (p_red(), SharpTone.Danger, "xmark.circle.fill")
+        VerdictGrade.Pending => (p_sky(), SharpTone.Info, "info.circle")
+    }
+    let v_outer_st = v.style(ui.Style {
+        bg: .Some(p_surface())
+        border: .Some(v_bar_col)
+        border_w: 1.0
+        radius: 0.0
+        pad: ui.Insets.all(0.0)
+        opacity: 1.0
+    })
+    v.col("bt_verdict_card", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: v_outer_st }) { mut v =>
+        let vbar_st = v.style(ui.Style { bg: .Some(v_bar_col), radius: 0.0, opacity: 1.0 })
+        v.rect("vbar", ui.Box { w: .Fill, h: .Fixed { pt: 3.0 }, style: vbar_st })
+        let vpad_st = v.style(ui.Style { pad: ui.Insets.xy(16.0, 12.0), radius: 0.0, opacity: 1.0 })
+        v.col("vbody", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: vpad_st }) { mut v =>
+            v.row("vhdr", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+                v.row("vh_l", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                    v.system_symbol("vic", v_icon, 18.0, 16.0, 1u8, .Color { color: v_bar_col })
+                    v.col("vh_t", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                        let hl_st = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
+                        let sm_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(p_muted()), opacity: 1.0 })
+                        v.text("hl", verdict.headline, hl_st)
+                        v.text("sm", verdict.summary, sm_st)
+                    }
+                }
+                sharp_badge(mut v, "ov_b", "VERDICT: ${verdict_grade_label(verdict.overall)}", v_tone)
+            }
+
+            let vcols: [ui.GridTrack; 4] = [
+                .Fixed { pt: 82.0 },
+                .Fixed { pt: 180.0 },
+                .Fixed { pt: 175.0 },
+                .Fr { n: 1.0 },
+            ]
+            let th_st = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD), color: .Some(p_muted()), opacity: 1.0 })
+            let hdr_row_st = v.style(ui.Style { bg: .Some(p_surface2()), border: .Some(p_border()), border_w: 1.0, radius: 0.0, pad: ui.Insets.xy(10.0, 5.0), opacity: 1.0 })
+            v.grid("v_thead", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: hdr_row_st }, vcols) { mut v =>
+                v.text("c0", "STATUS", th_st)
+                v.text("c1", "DIAGNOSTIC CHECK", th_st)
+                v.text("c2", "MEASURED", th_st)
+                v.text("c3", "ASSESSMENT", th_st)
+            }
+
+            let name_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
+            let rd_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MONO), color: .Some(p_sky()), opacity: 1.0 })
+            let det_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(p_muted()), opacity: 1.0 })
+
+            for i in 0..verdict.checks.len() {
+                let ck = verdict.checks[i]
+                let row_bg = if (i % 2u64) == 1u64 { p_row_alt() } else { p_surface() }
+                let r_st = v.style(ui.Style { bg: .Some(row_bg), pad: ui.Insets.xy(10.0, 6.0), radius: 0.0, opacity: 1.0 })
+                let ctone: SharpTone = match ck.grade {
+                    VerdictGrade.Pass => .Ok
+                    VerdictGrade.Warn => .Warn
+                    VerdictGrade.Fail => .Danger
+                    VerdictGrade.Pending => .Neutral
+                }
+                v.col_ix(i, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    v.grid("vr", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: r_st }, vcols) { mut v =>
+                        sharp_badge(mut v, "st", verdict_grade_label(ck.grade), ctone)
+                        v.text("nm", ck.name, name_st)
+                        v.text("rd", ck.reading, rd_st)
+                        v.text("dt", ck.detail, det_st)
+                    }
+                }
+            }
+        }
+    }
+
     v.col("bt_bar_card", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: card_st }) { mut v =>
         v.row("bh", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
             let h_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
@@ -647,7 +849,8 @@ priv fn draw_sensors_tab(s: AppState, mut v: ui.View<Msg>) {
     v.col("sens_wrap", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: card_st }) { mut v =>
         v.row("fbar", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
             let filter_labels: [str; 5] = ["All", "Temperatures", "Fans", "Power & Clocks", "Usage"]
-            sharp_tabs(mut v, "sfilt", filter_labels, s.sensor_filter) { idx =>
+            let filter_icons: [str; 5] = ["list.bullet", "waveform.path.ecg", "arrow.clockwise", "bolt", "chart.bar"]
+            sharp_tabs_icons(mut v, "sfilt", filter_labels, filter_icons, s.sensor_filter) { idx =>
                 Msg.SelectSensorFilter { idx }
             }
             let cnt_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(p_muted()), opacity: 1.0 })
@@ -773,25 +976,34 @@ priv fn draw_system_tab(s: AppState, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn draw_sidebar_item(mut v: ui.View<Msg>, key: str, label: str, active: bool, idx: u64) {
+priv fn draw_sidebar_item(mut v: ui.View<Msg>, idx: u64, icon: str, label: str, active: bool) {
     let (bg, hover, pressed, fg, border_col, bw) = if active {
         (p_accent(), p_accent_hover(), p_accent_pressed(), p_white(), p_accent_border(), 2.0f32)
     } else {
         (p_surface2(), p_surface_hover(), p_surface_pressed(), p_text(), p_border(), 1.0f32)
     }
     let btn_st = v.style(ui.Style {
-        font: ui.Font.aligned(12.5, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, .Left)
         bg: .Some(bg)
         hover_bg: .Some(hover)
         pressed_bg: .Some(pressed)
-        color: .Some(fg)
         border: .Some(border_col)
         border_w: bw
         radius: 0.0
-        pad: ui.Insets.xy(12.0, 9.0)
+        pad: ui.Insets.xy(11.0, 8.0)
         opacity: 1.0
     })
-    v.button_box(key, label, .Fill, .Fixed { pt: 36.0 }, btn_st, Msg.SelectTab { idx })
+    v.col_ix(idx, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.row("nav", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, gap: 9.0, align: .Center, justify: .Start, style: btn_st }) { mut v =>
+            v.on_click(Msg.SelectTab { idx })
+            v.system_symbol("ic", icon, 15.0, 13.0, 1u8, .Color { color: fg })
+            let tx_st = v.style(ui.Style {
+                font: ui.Font.aligned(12.5, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, .Left)
+                color: .Some(fg)
+                opacity: 1.0
+            })
+            v.text("lbl", label, tx_st)
+        }
+    }
 }
 
 priv fn draw_sidebar(s: AppState, mut v: ui.View<Msg>) {
@@ -813,19 +1025,19 @@ priv fn draw_sidebar(s: AppState, mut v: ui.View<Msg>) {
                 mut v,
                 "sb_fs",
                 if s.win_fullscreen { "Exit Fullscreen" } else { "Toggle Fullscreen" },
-                SharpBtnSpec { kind: .Secondary, state: if s.win_fullscreen { .Selected } else { .Enabled }, size: .Sm, fill: true },
+                SharpBtnSpec { kind: .Secondary, state: if s.win_fullscreen { .Selected } else { .Enabled }, size: .Sm, fill: true, icon: "arrow.up.left.and.arrow.down.right" },
                 Msg.ToggleFullscreen,
             )
             sharp_divider_h(mut v, "sdiv1")
 
             let sec_st = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD), color: .Some(p_muted()), opacity: 1.0 })
             v.text("sec_nav", "SECTIONS", sec_st)
-            draw_sidebar_item(mut v, "nav_0", "Dashboard", s.active_tab == 0u64, 0u64)
-            draw_sidebar_item(mut v, "nav_1", "Benchmarks", s.active_tab == 1u64, 1u64)
-            draw_sidebar_item(mut v, "nav_2", "Battery Test", s.active_tab == 2u64, 2u64)
-            draw_sidebar_item(mut v, "nav_3", "Hardware Tests", s.active_tab == 3u64, 3u64)
-            draw_sidebar_item(mut v, "nav_4", "Live Sensors", s.active_tab == 4u64, 4u64)
-            draw_sidebar_item(mut v, "nav_5", "System & Battery", s.active_tab == 5u64, 5u64)
+            draw_sidebar_item(mut v, 0u64, "chart.bar", "Dashboard", s.active_tab == 0u64)
+            draw_sidebar_item(mut v, 1u64, "memorychip", "Benchmarks", s.active_tab == 1u64)
+            draw_sidebar_item(mut v, 2u64, "bolt.fill", "Battery Test", s.active_tab == 2u64)
+            draw_sidebar_item(mut v, 3u64, "display", "Hardware Tests", s.active_tab == 3u64)
+            draw_sidebar_item(mut v, 4u64, "waveform.path.ecg", "Live Sensors", s.active_tab == 4u64)
+            draw_sidebar_item(mut v, 5u64, "info.circle", "System & Battery", s.active_tab == 5u64)
         }
 
         let mini_st = v.style(ui.Style {
@@ -866,7 +1078,193 @@ priv fn draw_sidebar(s: AppState, mut v: ui.View<Msg>) {
                 sharp_badge(mut v, "sb_ok", "IDLE / READY", .Ok)
             }
             if !s.last_report_path.is_empty() {
-                sharp_button(mut v, "sb_open_rep", "Open Last Report", SharpBtnSpec { kind: .Secondary, state: .Enabled, size: .Sm, fill: true }, Msg.OpenLastReport)
+                sharp_button(mut v, "sb_open_rep", "Open Last Report", SharpBtnSpec { kind: .Secondary, state: .Enabled, size: .Sm, fill: true, icon: "arrow.up.right.square" }, Msg.OpenLastReport)
+            }
+        }
+    }
+}
+
+priv fn preset_confirm_info(preset: SuitePreset) -> (str, str) {
+    match preset {
+        SuitePreset.FullSuite => ("Full Hardware Stress Suite", "Runs all 11 phases: Baseline, CPU, Memory, Disk NVMe, GPU D3D11, Combined Burn-In, and Cooldowns.")
+        SuitePreset.QuickSuite => ("Quick Hardware Stress Suite", "Runs an accelerated 8-phase check across CPU, Memory, Disk, GPU D3D11, and Combined Burn-In.")
+        SuitePreset.CpuOnly => ("CPU All-Core Stress Test (20s)", "Runs FP64 math workloads across all logical CPU threads to test thermals and boost clocks.")
+        SuitePreset.MemOnly => ("Memory Bandwidth & Integrity Test (20s)", "Allocates and verifies large RAM buffers to test memory stability and bandwidth.")
+        SuitePreset.DiskOnly => ("NVMe / Disk I/O Stress Test (20s)", "Writes and reads sequential & random 4K blocks with write-through flush.")
+        SuitePreset.GpuOnly => ("GPU Compute D3D11 Stress Test (20s)", "Runs Direct3D 11 Compute Shader 5.0 FMA loops on the primary graphics adapter.")
+        SuitePreset.CombinedOnly => ("Combined Burn-In Test (25s)", "Stresses CPU, Memory, Disk, and GPU simultaneously to test peak power and cooling.")
+    }
+}
+
+priv fn draw_confirm_stress_modal(s: AppState, mut v: ui.View<Msg>) {
+    let .Some(preset) = s.confirm_preset else { return }
+    let (title, desc) = preset_confirm_info(preset)
+    let plan = build_plan(preset)
+    let total_s: u64 = 0u64
+    for i in 0..plan.len() {
+        total_s += plan[i].duration_sec
+    }
+
+    let modal_layer_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        radius: 0.0
+        opacity: 1.0
+    })
+    v.col("confirm_modal_layer", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: modal_layer_st }) { mut v =>
+        v.key(.Escape, ui.Mods {}, Msg.CancelStartSuite)
+        let box_st = v.style(ui.Style {
+            bg: .Some(p_surface())
+            border: .Some(p_accent_border())
+            border_w: 2.0
+            radius: 0.0
+            pad: ui.Insets.all(0.0)
+            opacity: 1.0
+        })
+        v.col("confirm_dialog", ui.Box { w: .Fixed { pt: 480.0 }, h: .Hug, gap: 0.0, style: box_st }) { mut v =>
+            let bar_st = v.style(ui.Style { bg: .Some(p_amber()), radius: 0.0, opacity: 1.0 })
+            v.rect("top_bar", ui.Box { w: .Fill, h: .Fixed { pt: 4.0 }, style: bar_st })
+
+            let body_pad = v.style(ui.Style { pad: ui.Insets.xy(18.0, 16.0), radius: 0.0, opacity: 1.0 })
+            v.col("body", ui.Box { w: .Fill, h: .Hug, gap: 12.0, style: body_pad }) { mut v =>
+                v.row("hdr", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                    v.system_symbol("wic", "exclamationmark.triangle.fill", 20.0, 18.0, 1u8, .Color { color: p_amber() })
+                    v.col("htxt", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                        let h_st = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
+                        let s_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(p_sky()), opacity: 1.0 })
+                        v.text("h", "Confirm Hardware Stress Test", h_st)
+                        v.text("sub", title, s_st)
+                    }
+                }
+                sharp_divider_h(mut v, "cd1")
+
+                let d_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(p_text()), opacity: 1.0 })
+                v.text("desc", desc, d_st)
+
+                let meta_st = v.style(ui.Style {
+                    bg: .Some(p_surface2())
+                    border: .Some(p_border())
+                    border_w: 1.0
+                    radius: 0.0
+                    pad: ui.Insets.xy(12.0, 9.0)
+                    opacity: 1.0
+                })
+                v.col("meta", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: meta_st }) { mut v =>
+                    draw_kv_row(mut v, "cm1", "Phases Scheduled", "${plan.len()} phases")
+                    draw_kv_row(mut v, "cm2", "Estimated Duration", "${total_s} seconds")
+                    draw_kv_row(mut v, "cm3", "Telemetry Source", if s.latest.hwinfo_ok { "HWiNFO64 SM2 Connected" } else { "Windows Native Telemetry" })
+                }
+
+                sharp_callout(
+                    mut v,
+                    "cm_warn",
+                    .Warn,
+                    "High Thermal & Power Load",
+                    "Selected components will run at maximum load. Ensure adequate ventilation and AC power. You can click Stop at any time.",
+                )
+
+                v.row("cbtns", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End, align: .Center }) { mut v =>
+                    sharp_button(mut v, "c_no", "Cancel", SharpBtnSpec { kind: .Secondary, state: .Enabled, size: .Md, icon: "xmark" }, Msg.CancelStartSuite)
+                    sharp_button(mut v, "c_yes", "Confirm & Start", SharpBtnSpec { kind: .Primary, state: .Enabled, size: .Md, icon: "play.fill" }, Msg.ConfirmStartSuite)
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_battery_floating_overlay(s: AppState, mut v: ui.View<Msg>) {
+    if !s.bat_test.running || s.active_tab == 2u64 { return }
+    let bt = s.bat_test
+    let bl = s.battery_live
+
+    let max_x = std.num.max<f32>(8.0, s.win_w - 332.0)
+    let max_y = std.num.max<f32>(46.0, s.win_h - 210.0)
+    let ox = if s.bat_ov_placed {
+        std.num.clamp<f32>(s.bat_ov_x, 8.0, max_x)
+    } else {
+        std.num.clamp<f32>(s.win_w - 344.0, 8.0, max_x)
+    }
+    let oy = if s.bat_ov_placed {
+        std.num.clamp<f32>(s.bat_ov_y, 46.0, max_y)
+    } else {
+        std.num.clamp<f32>(s.win_h - 236.0, 46.0, max_y)
+    }
+
+    let layer_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: false
+        pad: ui.Insets { left: ox, top: oy, right: 0.0, bottom: 0.0 }
+        radius: 0.0
+        opacity: 1.0
+    })
+    v.col("bat_ov_layer", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start, style: layer_st }) { mut v =>
+        let card_st = v.style(ui.Style {
+            bg: .Some(p_surface())
+            border: .Some(p_accent_border())
+            border_w: 2.0
+            radius: 0.0
+            pad: ui.Insets.all(0.0)
+            opacity: 1.0
+        })
+        v.col("bat_ov_card", ui.Box { w: .Fixed { pt: 324.0 }, h: .Hug, gap: 0.0, style: card_st }) { mut v =>
+            // Draggable header bar
+            let hdr_st = v.style(ui.Style {
+                bg: .Some(p_accent())
+                hover_bg: .Some(p_accent_hover())
+                pressed_bg: .Some(p_accent_pressed())
+                pad: ui.Insets.xy(10.0, 7.0)
+                radius: 0.0
+                opacity: 1.0
+            })
+            v.row("bat_ov_drag", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 8.0, style: hdr_st }) { mut v =>
+                v.on_drag(|ev| {
+                    match ev.kind {
+                        .Start => .Some(Msg.BatOvDragStart)
+                        .Move => .Some(Msg.BatOvDragMove { dx: ev.dx, dy: ev.dy })
+                        _ => .None
+                    }
+                })
+                v.row("dh_l", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    v.system_symbol("grip", "line.3.horizontal", 14.0, 12.0, 1u8, .Color { color: p_white() })
+                    v.system_symbol("bic", "bolt.fill", 14.0, 12.0, 1u8, .Color { color: p_white() })
+                    let t_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD), color: .Some(p_white()), opacity: 1.0 })
+                    v.text("t", "BATTERY TEST (DRAG)", t_st)
+                }
+                let m_st = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_MONO), color: .Some(p_white()), opacity: 1.0 })
+                v.text("el", fmt_elapsed_hms(bt.elapsed_sec), m_st)
+            }
+
+            let body_st = v.style(ui.Style { pad: ui.Insets.xy(12.0, 10.0), radius: 0.0, opacity: 1.0 })
+            v.col("bat_ov_body", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: body_st }) { mut v =>
+                let delta = bl.level_pct - bt.start_pct
+                let d_sign = if delta > 0.0 { "+" } else { "" }
+                v.row("ov_top", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                    let big_st = v.style(ui.Style { font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD), color: .Some(if bl.charging { p_green_fg() } else { p_amber_fg() }), opacity: 1.0 })
+                    v.text("pct", "${fmt_f64_1(bl.level_pct)}% (${d_sign}${fmt_f64_1(delta)}%)", big_st)
+                    sharp_badge(mut v, "mb", battery_mode_label(bt.mode), if bt.mode is .Charging { .Ok } else { .Warn })
+                }
+
+                sharp_progress_bar(mut v, "ov_bar", (bl.level_pct / 100.0).to_f32(), if bl.charging { p_green() } else { p_amber() })
+
+                let rt_lbl = if bt.mode is .Charging { "Est. Full" } else { "Est. Runtime" }
+                let rt_val = if bt.mode is .Charging {
+                    if bl.level_pct >= 99.5 { "Full" } else { fmt_runtime_sec(bt.est_time_to_full_sec) }
+                } else {
+                    fmt_runtime_sec(bt.est_remaining_sec)
+                }
+                let signed_w = if bl.has_rate {
+                    if bl.discharging && bl.rate_w > 0.0 { -bl.rate_w } else { bl.rate_w }
+                } else {
+                    0.0
+                }
+                let w_sign = if signed_w > 0.0 { "+" } else { "" }
+                draw_kv_row(mut v, "ov1", "Power / Samples", "${w_sign}${fmt_f64_1(signed_w)} W  |  ${bt.points.len()} pts")
+                draw_kv_row(mut v, "ov2", rt_lbl, rt_val)
+
+                v.row("ov_acts", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                    sharp_button(mut v, "ov_open", "Battery Tab", SharpBtnSpec { kind: .Primary, state: .Enabled, size: .Sm, fill: true, icon: "arrow.up.right.square" }, Msg.BatOvOpenTab)
+                    sharp_button(mut v, "ov_stop", "Stop", SharpBtnSpec { kind: .Danger, state: .Enabled, size: .Sm, fixed_w: 84.0, icon: "stop.fill" }, Msg.StopBatteryTest)
+                }
             }
         }
     }
@@ -883,33 +1281,39 @@ pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
         pad: ui.Insets.all(0.0)
         opacity: 1.0
     })
-    v.col("app_frame", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: frame_st }) { mut v =>
-        draw_custom_titlebar(s, mut v)
+    v.stack("app_root_stack", ui.Box { w: .Fill, h: .Fill, style: frame_st }) { mut v =>
+        v.col("app_frame", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: frame_st }) { mut v =>
+            draw_custom_titlebar(s, mut v)
 
-        let body_st = v.style(ui.Style {
-            bg: .Some(p_bg())
-            pad: ui.Insets.xy(12.0, 12.0)
-            radius: 0.0
-            opacity: 1.0
-        })
-        v.row("root_shell", ui.Box { w: .Fill, h: .Fill, gap: 12.0, style: body_st }) { mut v =>
-            draw_sidebar(s, mut v)
+            let body_st = v.style(ui.Style {
+                bg: .Some(p_bg())
+                pad: ui.Insets.xy(12.0, 12.0)
+                radius: 0.0
+                opacity: 1.0
+            })
+            v.row("root_shell", ui.Box { w: .Fill, h: .Fill, gap: 12.0, style: body_st }) { mut v =>
+                draw_sidebar(s, mut v)
 
-            v.col("main_col", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
-                draw_hwinfo_warning_banner(s, mut v)
-                draw_running_strip(s, mut v)
+                v.col("main_col", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
+                    draw_hwinfo_warning_banner(s, mut v)
 
-                v.scroll("body_scroll", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
-                    match s.active_tab {
-                        0u64 => draw_dashboard_tab(s, mut v)
-                        1u64 => draw_benchmarks_tab(s, mut v)
-                        2u64 => draw_battery_test_tab(s, mut v)
-                        3u64 => draw_diagnostics_tab(s, mut v)
-                        4u64 => draw_sensors_tab(s, mut v)
-                        _ => draw_system_tab(s, mut v)
+                    v.scroll("body_scroll", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
+                        match s.active_tab {
+                            0u64 => draw_dashboard_tab(s, mut v)
+                            1u64 => draw_benchmarks_tab(s, mut v)
+                            2u64 => draw_battery_test_tab(s, mut v)
+                            3u64 => draw_diagnostics_tab(s, mut v)
+                            4u64 => draw_sensors_tab(s, mut v)
+                            _ => draw_system_tab(s, mut v)
+                        }
                     }
                 }
             }
+
+            draw_bottom_progress_bar(s, mut v)
         }
+
+        draw_battery_floating_overlay(s, mut v)
+        draw_confirm_stress_modal(s, mut v)
     }
 }
