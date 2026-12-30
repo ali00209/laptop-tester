@@ -51,9 +51,14 @@ pub fn build_telemetry_json(
     samples: [TelemetrySample],
     bat_test: BatteryTestSession,
     oem: OemMatchResult,
+    diag: DiagState,
+    scope: ReportScope,
 ) -> str {
     let b = std.bytes.Bytes.with_capacity(32768u64)
-    b.push_str("{\"SystemSpecs\":{")
+    b.push_str("{")
+    push_kv_str(mut b, "ReportScope", report_scope_code(scope), false)
+    push_kv_str(mut b, "ReportTitle", report_scope_title(scope), true)
+    b.push_str(",\"SystemSpecs\":{")
     push_kv_str(mut b, "ComputerName", specs.computer_name, false)
     push_kv_str(mut b, "Manufacturer", specs.manufacturer, true)
     push_kv_str(mut b, "Model", specs.model, true)
@@ -204,7 +209,13 @@ pub fn build_telemetry_json(
         b.push_str("}}")
     }
     b.push_str("],\"BatteryTest\":{")
-    push_kv_str(mut b, "Mode", battery_mode_label(bat_test.mode), false)
+    let bt_mode_str = if bat_test.mode is .DischargingLoad {
+        "Discharging Test (${bat_test.load_pct}% CPU Load)"
+    } else {
+        battery_mode_label(bat_test.mode)
+    }
+    push_kv_str(mut b, "Mode", bt_mode_str, false)
+    push_kv_num(mut b, "LoadPct", "${bat_test.load_pct}", true)
     push_kv_bool(mut b, "IsCharging", bat_test.mode is .Charging, true)
     push_kv_str(mut b, "StartedAt", bat_test.started_at, true)
     push_kv_str(mut b, "EndedAt", bat_test.ended_at, true)
@@ -258,7 +269,23 @@ pub fn build_telemetry_json(
         push_kv_str(mut b, "Detail", ck.detail, true)
         b.push_str("}")
     }
-    b.push_str("]}}}")
+    b.push_str("]}},\"HardwareTests\":{")
+    let (hw_pass, hw_def, hw_pend) = count_diag_verdicts(diag)
+    push_kv_num(mut b, "Passed", "${hw_pass}", false)
+    push_kv_num(mut b, "Defects", "${hw_def}", true)
+    push_kv_num(mut b, "Pending", "${hw_pend}", true)
+    b.push_str(",\"Items\":[")
+    for i in 0u64..7u64 {
+        if i > 0u64 { b.push_byte(',') }
+        let vv = get_diag_verdict(diag, i)
+        b.push_str("{")
+        push_kv_str(mut b, "Name", hw_test_name(i), false)
+        push_kv_str(mut b, "Verdict", hw_verdict_label(vv), true)
+        push_kv_str(mut b, "Code", hw_verdict_code(vv), true)
+        push_kv_str(mut b, "Details", hw_test_metric_summary(diag, i), true)
+        b.push_str("}")
+    }
+    b.push_str("]}}")
     b.to_str() ?? "{}"
 }
 
@@ -269,8 +296,10 @@ pub fn build_html_report(
     samples: [TelemetrySample],
     bat_test: BatteryTestSession,
     oem: OemMatchResult,
+    diag: DiagState,
+    scope: ReportScope,
 ) -> str {
-    let data_json = build_telemetry_json(specs, bat, phases, samples, bat_test, oem)
+    let data_json = build_telemetry_json(specs, bat, phases, samples, bat_test, oem, diag, scope)
     let b = std.bytes.Bytes.with_capacity(data_json.len() + 24576u64)
     b.push_str(HTML_HEAD)
     b.push_str(data_json)
@@ -358,7 +387,7 @@ priv const HTML_HEAD: str = r##"<!DOCTYPE html>
 <div class="container">
   <header>
     <div>
-      <h1>Blood Hardware Stress Test &amp; Thermal Report</h1>
+      <h1 id="reportTitle">Blood Hardware Stress Test &amp; Thermal Report</h1>
       <div class="sub" id="subtitle"></div>
       <div class="badge-row" id="badges"></div>
     </div>
@@ -375,41 +404,53 @@ priv const HTML_HEAD: str = r##"<!DOCTYPE html>
     <div class="section-title"><span class="dot"></span>Battery Charge / Discharge Test — Level Over Time</div>
     <div class="kpi-grid" id="batTestKpis" style="margin-bottom:14px;"></div>
     <div class="card" id="batVerdictCard" style="margin-bottom:14px;"></div>
-    <div class="card" style="margin-bottom:14px;">
+    <div class="card" id="batChartCard" style="margin-bottom:14px;">
       <div class="card-head"><h3 id="batChartTitle">Battery Level Over Time (%)</h3><span class="hint">Hover for exact interval reading</span></div>
       <div class="legend" id="legBat"></div>
       <div class="chart-wrap"><canvas class="chart" id="chartBat"></canvas></div>
     </div>
-    <div class="card">
+    <div class="card" id="batTableCard">
       <div class="table-wrap"><table><thead><tr><th>#</th><th>Time</th><th>Elapsed</th><th class="num">Level %</th><th class="num">Capacity (mWh)</th><th class="num">Power (W)</th><th class="num">Voltage (V)</th><th>State</th></tr></thead><tbody id="batTbody"></tbody></table></div>
     </div>
   </div>
-  <div class="section-title"><span class="dot"></span>Stress Test Phase Benchmarks</div>
-  <div class="phase-grid" id="phaseGrid"></div>
-  <div class="section-title"><span class="dot"></span>Interactive Thermal, Fan &amp; Utilization Telemetry</div>
-  <div class="chart-grid two-col">
+  <div id="hwTestsSection">
+    <div class="section-title"><span class="dot"></span>Hardware Diagnostic Tests Inspection</div>
     <div class="card">
-      <div class="card-head"><h3>Temperatures Over Time (&deg;C)</h3><span class="hint">Click legend to toggle &bull; Hover for exact values</span></div>
-      <div class="legend" id="legTemp"></div>
-      <div class="chart-wrap"><canvas class="chart" id="chartTemp"></canvas></div>
-    </div>
-    <div class="card">
-      <div class="card-head"><h3>Utilization (%) &amp; Package Power (W)</h3><span class="hint">CPU, GPU, RAM &amp; Package Power</span></div>
-      <div class="legend" id="legUtil"></div>
-      <div class="chart-wrap"><canvas class="chart" id="chartUtil"></canvas></div>
+      <div class="card-head">
+        <h3>Hardware Component Checklist (Pass / Defect Found)</h3>
+        <span class="hint" id="hwTestsSummary"></span>
+      </div>
+      <div class="table-wrap"><table><thead><tr><th>Hardware Test</th><th>Verdict</th><th>Observed Metrics / Hardware Details</th></tr></thead><tbody id="hwTestsTbody"></tbody></table></div>
     </div>
   </div>
-  <div class="chart-grid" style="margin-top:18px;">
-    <div class="card">
-      <div class="card-head"><h3>System Fan Speed (RPM) vs CPU Temp (&deg;C)</h3><span class="hint">Cooling Curve Response</span></div>
-      <div class="legend" id="legFan"></div>
-      <div class="chart-wrap"><canvas class="chart" id="chartFan"></canvas></div>
+  <div id="benchSection">
+    <div class="section-title"><span class="dot"></span>Stress Test Phase Benchmarks</div>
+    <div class="phase-grid" id="phaseGrid"></div>
+    <div class="section-title"><span class="dot"></span>Interactive Thermal, Fan &amp; Utilization Telemetry</div>
+    <div class="chart-grid two-col">
+      <div class="card">
+        <div class="card-head"><h3>Temperatures Over Time (&deg;C)</h3><span class="hint">Click legend to toggle &bull; Hover for exact values</span></div>
+        <div class="legend" id="legTemp"></div>
+        <div class="chart-wrap"><canvas class="chart" id="chartTemp"></canvas></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>Utilization (%) &amp; Package Power (W)</h3><span class="hint">CPU, GPU, RAM &amp; Package Power</span></div>
+        <div class="legend" id="legUtil"></div>
+        <div class="chart-wrap"><canvas class="chart" id="chartUtil"></canvas></div>
+      </div>
     </div>
-  </div>
-  <div class="section-title"><span class="dot"></span>Sensor Telemetry Summary</div>
-  <div class="card">
-    <div class="table-controls"><input type="text" id="sensorSearch" placeholder="Filter sensors (Core, GPU, SSD, Fan)..."></div>
-    <div class="table-wrap"><table><thead><tr><th>Category</th><th>Sensor Source</th><th>Metric</th><th class="num">Min</th><th class="num">Avg</th><th class="num">Peak</th><th>Peak Phase</th></tr></thead><tbody id="sensorTbody"></tbody></table></div>
+    <div class="chart-grid" style="margin-top:18px;">
+      <div class="card">
+        <div class="card-head"><h3>System Fan Speed (RPM) vs CPU Temp (&deg;C)</h3><span class="hint">Cooling Curve Response</span></div>
+        <div class="legend" id="legFan"></div>
+        <div class="chart-wrap"><canvas class="chart" id="chartFan"></canvas></div>
+      </div>
+    </div>
+    <div class="section-title"><span class="dot"></span>Sensor Telemetry Summary</div>
+    <div class="card">
+      <div class="table-controls"><input type="text" id="sensorSearch" placeholder="Filter sensors (Core, GPU, SSD, Fan)..."></div>
+      <div class="table-wrap"><table><thead><tr><th>Category</th><th>Sensor Source</th><th>Metric</th><th class="num">Min</th><th class="num">Avg</th><th class="num">Peak</th><th>Peak Phase</th></tr></thead><tbody id="sensorTbody"></tbody></table></div>
+    </div>
   </div>
   <footer>Generated by Blood Hardware Stress Suite (Native Windows Blood + Direct3D 11 Compute + HWiNFO64 Telemetry).</footer>
 </div>
@@ -419,6 +460,17 @@ const DATA = "##
 
 priv const HTML_TAIL: str = r##";
 (function() {
+  const scope = DATA.ReportScope || "full";
+  const showBench = (scope === "full" || scope === "benchmarks");
+  const showHw = (scope === "full" || scope === "hardware");
+  const showBat = (scope === "full" || scope === "battery");
+  if (DATA.ReportTitle) {
+    document.title = DATA.ReportTitle;
+    document.getElementById("reportTitle").textContent = DATA.ReportTitle;
+  }
+  document.getElementById("benchSection").style.display = showBench ? "block" : "none";
+  document.getElementById("hwTestsSection").style.display = showHw ? "block" : "none";
+
   const specs = DATA.SystemSpecs, samples = DATA.Samples || [], phases = DATA.Phases || [], bat = DATA.Battery || null;
   function statsOf(arr) {
     const v = arr.filter(x => x !== null && x !== undefined && !isNaN(x));
@@ -443,26 +495,55 @@ priv const HTML_TAIL: str = r##";
   const gpuP  = phases.find(p => p.Name === "GPU Stress");
   const combP = phases.find(p => p.Name === "Combined Burn-In");
   const memErr = (memP?.Result?.IntegrityErrors || 0) + (combP?.Result?.Memory?.IntegrityErrors || 0);
-  const badges = [
-    { cls: memErr === 0 ? "ok" : "danger", text: `Memory Integrity: ${memErr === 0 ? "PASS" : "FAIL"} (${memErr} Errors)` },
-    { cls: throt > 0 ? "warn" : "ok", text: throt > 0 ? `Thermal Throttling (${throt} samples)` : "No Thermal Throttling" },
-    { cls: hasTemp ? "info" : "warn", text: hasTemp ? "HWiNFO64 Telemetry Active" : "Windows Fallback Telemetry" }
-  ];
-  if (gpuP?.Result?.UsedD3D11) badges.push({ cls: "ok", text: `GPU D3D11: ${gpuP.Result.EstimatedGFLOPS} GFLOPS` });
-  if (bat && bat.Present) badges.push({ cls: bat.HealthPct >= 80 ? "ok" : "warn", text: `Battery: ${bat.HealthPct}% (${bat.HealthGrade})` });
+  const badges = [];
+  if (showBench) {
+    badges.push({ cls: memErr === 0 ? "ok" : "danger", text: `Memory Integrity: ${memErr === 0 ? "PASS" : "FAIL"} (${memErr} Errors)` });
+    badges.push({ cls: throt > 0 ? "warn" : "ok", text: throt > 0 ? `Thermal Throttling (${throt} samples)` : "No Thermal Throttling" });
+    badges.push({ cls: hasTemp ? "info" : "warn", text: hasTemp ? "HWiNFO64 Telemetry Active" : "Windows Fallback Telemetry" });
+    if (gpuP?.Result?.UsedD3D11) badges.push({ cls: "ok", text: `GPU D3D11: ${gpuP.Result.EstimatedGFLOPS} GFLOPS` });
+  }
+  if (showBat && bat && bat.Present) badges.push({ cls: bat.HealthPct >= 80 ? "ok" : "warn", text: `Battery: ${bat.HealthPct}% (${bat.HealthGrade})` });
+  const hwt = DATA.HardwareTests;
+  if (showHw && hwt) {
+    if (hwt.Passed > 0 || hwt.Defects > 0 || scope === "hardware") {
+      badges.push({
+        cls: hwt.Defects > 0 ? "danger" : (hwt.Passed === 7 ? "ok" : "info"),
+        text: hwt.Defects > 0 ? `Hardware Tests: ${hwt.Defects} DEFECT(S) (${hwt.Passed}/7 PASS)` : `Hardware Tests: ${hwt.Passed}/7 PASS`
+      });
+    }
+  }
   document.getElementById("badges").innerHTML = badges.map(b => `<span class="badge ${b.cls}">${b.text}</span>`).join("");
-  const kpis = [
-    { label: "Peak CPU Temp", val: hasTemp ? `${sCpuT.max.toFixed(1)} °C` : "N/A", detail: hasTemp ? `Avg ${sCpuT.avg.toFixed(1)} °C` : "Start HWiNFO64 SM2", color: sCpuT.max >= 95 ? "var(--red)" : "var(--amber)" },
-    { label: "Peak GPU Temp", val: sGpuT.max > 0 ? `${sGpuT.max.toFixed(1)} °C` : "N/A", detail: sGpuT.max > 0 ? `Avg ${sGpuT.avg.toFixed(1)} °C` : specs.GPU, color: "var(--purple)" },
-    { label: "Peak SSD Temp", val: sSsdT.max > 0 ? `${sSsdT.max.toFixed(1)} °C` : "N/A", detail: sSsdT.max > 0 ? `Min ${sSsdT.min.toFixed(1)} °C` : "Drive telemetry", color: "var(--green)" },
-    { label: "Peak Fan Speed", val: sFan.max > 0 ? `${sFan.max.toFixed(0)} RPM` : "N/A", detail: sFan.max > 0 ? `Avg ${sFan.avg.toFixed(0)} RPM` : "EC fan sensor", color: "var(--accent)" },
-    { label: "Peak CPU Usage", val: `${sCpuU.max.toFixed(1)}%`, detail: `Peak Power ${sPwr.max.toFixed(1)} W`, color: "var(--pink)" },
-    { label: "Memory Bandwidth", val: `${memP?.Result?.BandwidthGBs || 0} GB/s`, detail: `${memErr} integrity errors`, color: "var(--cyan)" }
-  ];
-  document.getElementById("kpiGrid").innerHTML = kpis.map(k => `<div class="kpi" style="--kpi-color:${k.color}"><div class="label">${k.label}</div><div class="val">${k.val}</div><div class="detail">${k.detail}</div></div>`).join("");
+  if (showHw && hwt && hwt.Items) {
+    document.getElementById("hwTestsSummary").textContent = `Passed: ${hwt.Passed} • Defects: ${hwt.Defects} • Not Inspected: ${hwt.Pending}`;
+    const hCls = c => c === "pass" ? "ok" : (c === "defect" ? "danger" : "info");
+    document.getElementById("hwTestsTbody").innerHTML = hwt.Items.map(it =>
+      `<tr><td><strong>${it.Name}</strong></td><td><span class="badge ${hCls(it.Code)}">${it.Verdict}</span></td><td>${it.Details}</td></tr>`
+    ).join("");
+  }
+  if (scope === "hardware" && hwt) {
+    const hwKpis = [
+      { label: "Tests Passed", val: `${hwt.Passed} / 7`, detail: "Marked PASS by inspector", color: "var(--green)" },
+      { label: "Defects Found", val: `${hwt.Defects}`, detail: hwt.Defects > 0 ? "Requires hardware attention" : "Zero defects flagged", color: hwt.Defects > 0 ? "var(--red)" : "var(--green)" },
+      { label: "Not Inspected", val: `${hwt.Pending}`, detail: "Remaining tests", color: "var(--amber)" },
+      { label: "Inspection Status", val: hwt.Defects > 0 ? "DEFECT" : (hwt.Passed === 7 ? "ALL PASS" : "PARTIAL"), detail: `${hwt.Passed + hwt.Defects} of 7 reviewed`, color: hwt.Defects > 0 ? "var(--red)" : "var(--accent)" }
+    ];
+    document.getElementById("kpiGrid").innerHTML = hwKpis.map(k => `<div class="kpi" style="--kpi-color:${k.color}"><div class="label">${k.label}</div><div class="val">${k.val}</div><div class="detail">${k.detail}</div></div>`).join("");
+  } else if (scope === "battery") {
+    document.getElementById("kpiGrid").style.display = "none";
+  } else {
+    const kpis = [
+      { label: "Peak CPU Temp", val: hasTemp ? `${sCpuT.max.toFixed(1)} °C` : "N/A", detail: hasTemp ? `Avg ${sCpuT.avg.toFixed(1)} °C` : "Start HWiNFO64 SM2", color: sCpuT.max >= 95 ? "var(--red)" : "var(--amber)" },
+      { label: "Peak GPU Temp", val: sGpuT.max > 0 ? `${sGpuT.max.toFixed(1)} °C` : "N/A", detail: sGpuT.max > 0 ? `Avg ${sGpuT.avg.toFixed(1)} °C` : specs.GPU, color: "var(--purple)" },
+      { label: "Peak SSD Temp", val: sSsdT.max > 0 ? `${sSsdT.max.toFixed(1)} °C` : "N/A", detail: sSsdT.max > 0 ? `Min ${sSsdT.min.toFixed(1)} °C` : "Drive telemetry", color: "var(--green)" },
+      { label: "Peak Fan Speed", val: sFan.max > 0 ? `${sFan.max.toFixed(0)} RPM` : "N/A", detail: sFan.max > 0 ? `Avg ${sFan.avg.toFixed(0)} RPM` : "EC fan sensor", color: "var(--accent)" },
+      { label: "Peak CPU Usage", val: `${sCpuU.max.toFixed(1)}%`, detail: `Peak Power ${sPwr.max.toFixed(1)} W`, color: "var(--pink)" },
+      { label: "Memory Bandwidth", val: `${memP?.Result?.BandwidthGBs || 0} GB/s`, detail: `${memErr} integrity errors`, color: "var(--cyan)" }
+    ];
+    document.getElementById("kpiGrid").innerHTML = kpis.map(k => `<div class="kpi" style="--kpi-color:${k.color}"><div class="label">${k.label}</div><div class="val">${k.val}</div><div class="detail">${k.detail}</div></div>`).join("");
+  }
   const specItems = [["System", `${specs.Manufacturer} ${specs.Model} (BIOS ${specs.BIOS})`], ["OS", specs.OS], ["Processor", `${specs.CPU} (${specs.Cores}C/${specs.Threads}T)`], ["Memory", `${specs.RAM_GB} GB`], ["Graphics", `${specs.GPU}${specs.GPU_VRAM_MB ? " (" + specs.GPU_VRAM_MB + " MB VRAM)" : ""}`], ["Storage", specs.Disk]];
   document.getElementById("specsGrid").innerHTML = specItems.map(([k,v]) => `<div class="spec-item"><span class="k">${k}</span><span class="v">${v}</span></div>`).join("");
-  if (bat && bat.Present) {
+  if (showBat && bat && bat.Present) {
     document.getElementById("batterySection").style.display = "block";
     const bc = bat.HealthPct >= 80 ? "#22c55e" : (bat.HealthPct >= 60 ? "#f59e0b" : "#ef4444");
     document.getElementById("batteryGrid").innerHTML = `
@@ -533,21 +614,23 @@ priv const HTML_TAIL: str = r##";
     cv.addEventListener("mouseleave", () => { hIdx = -1; tt.style.display = "none"; draw(); });
     drawLg(); draw(); window.addEventListener("resize", draw);
   }
-  makeChart("chartTemp", "legTemp", { yMin: 25, yMax: 108, yUnit: "°C", series: [
-    { name: "CPU Package", color: "#ef4444", w: 2.4, unit: "°C", data: samples.map(s => s.hasCpuTemp ? s.cpuTemp : null) },
-    { name: "GPU Core", color: "#a78bfa", w: 2.0, unit: "°C", data: samples.map(s => s.hasGpuTemp ? s.gpuTemp : null) },
-    { name: "SSD Drive", color: "#22c55e", w: 2.0, unit: "°C", data: samples.map(s => s.hasSsdTemp ? s.ssdTemp : null) }
-  ]});
-  makeChart("chartUtil", "legUtil", { yMin: 0, yMax: 105, yUnit: "%", rightAxis: true, rMin: 0, rMax: 80, rUnit: "W", series: [
-    { name: "CPU Usage", color: "#38bdf8", w: 2.2, unit: "%", data: samples.map(s => s.cpuUsage) },
-    { name: "GPU Usage", color: "#a78bfa", w: 2.0, unit: "%", data: samples.map(s => s.gpuUsage) },
-    { name: "RAM Load", color: "#2dd4bf", w: 1.8, unit: "%", data: samples.map(s => s.ramLoad) },
-    { name: "CPU Power", color: "#f472b6", w: 2.0, unit: "W", right: true, data: samples.map(s => s.cpuPower) }
-  ]});
-  makeChart("chartFan", "legFan", { yMin: 0, yMax: Math.max(5500, sFan.max + 500), yUnit: "", rightAxis: true, rMin: 30, rMax: 105, rUnit: "°C", series: [
-    { name: "Fan RPM", color: "#38bdf8", w: 2.4, unit: " RPM", data: samples.map(s => s.hasFan ? s.fanRpm : null) },
-    { name: "CPU Temp", color: "#ef4444", w: 1.8, unit: "°C", right: true, data: samples.map(s => s.hasCpuTemp ? s.cpuTemp : null) }
-  ]});
+  if (showBench) {
+    makeChart("chartTemp", "legTemp", { yMin: 25, yMax: 108, yUnit: "°C", series: [
+      { name: "CPU Package", color: "#ef4444", w: 2.4, unit: "°C", data: samples.map(s => s.hasCpuTemp ? s.cpuTemp : null) },
+      { name: "GPU Core", color: "#a78bfa", w: 2.0, unit: "°C", data: samples.map(s => s.hasGpuTemp ? s.gpuTemp : null) },
+      { name: "SSD Drive", color: "#22c55e", w: 2.0, unit: "°C", data: samples.map(s => s.hasSsdTemp ? s.ssdTemp : null) }
+    ]});
+    makeChart("chartUtil", "legUtil", { yMin: 0, yMax: 105, yUnit: "%", rightAxis: true, rMin: 0, rMax: 80, rUnit: "W", series: [
+      { name: "CPU Usage", color: "#38bdf8", w: 2.2, unit: "%", data: samples.map(s => s.cpuUsage) },
+      { name: "GPU Usage", color: "#a78bfa", w: 2.0, unit: "%", data: samples.map(s => s.gpuUsage) },
+      { name: "RAM Load", color: "#2dd4bf", w: 1.8, unit: "%", data: samples.map(s => s.ramLoad) },
+      { name: "CPU Power", color: "#f472b6", w: 2.0, unit: "W", right: true, data: samples.map(s => s.cpuPower) }
+    ]});
+    makeChart("chartFan", "legFan", { yMin: 0, yMax: Math.max(5500, sFan.max + 500), yUnit: "", rightAxis: true, rMin: 30, rMax: 105, rUnit: "°C", series: [
+      { name: "Fan RPM", color: "#38bdf8", w: 2.4, unit: " RPM", data: samples.map(s => s.hasFan ? s.fanRpm : null) },
+      { name: "CPU Temp", color: "#ef4444", w: 1.8, unit: "°C", right: true, data: samples.map(s => s.hasCpuTemp ? s.cpuTemp : null) }
+    ]});
+  }
   const rows = [];
   if (samples.length) {
     for (const k of Object.keys(samples[0].temps || {})) {
@@ -573,7 +656,7 @@ priv const HTML_TAIL: str = r##";
   renderTbl();
 
   const bt = DATA.BatteryTest;
-  if (bt && bt.Points && bt.Points.length > 0) {
+  if (showBat && bt && ((bt.Points && bt.Points.length > 0) || scope === "battery")) {
     document.getElementById("batteryTestSection").style.display = "block";
     document.getElementById("batChartTitle").textContent = `${bt.Mode} — Battery Level Over Time (%)`;
     const fmtHms = s => {
@@ -586,10 +669,11 @@ priv const HTML_TAIL: str = r##";
       const h = Math.floor(s/3600), m = Math.floor((s%3600)/60);
       return h > 0 ? `${h}h ${m}m` : `${m} min`;
     };
+    const bpts = bt.Points || [];
     const delta = (bt.CurrentPct - bt.StartPct).toFixed(1);
     const bkpis = [
       { label: "Started At", val: bt.StartedAt || "-", detail: `Start Level ${bt.StartPct}%`, color: "var(--accent)" },
-      { label: "Elapsed Time", val: fmtHms(bt.ElapsedSec), detail: `${bt.Points.length} intervals (${bt.IntervalSec}s)`, color: "var(--cyan)" },
+      { label: "Elapsed Time", val: fmtHms(bt.ElapsedSec), detail: `${bpts.length} intervals (${bt.IntervalSec}s)`, color: "var(--cyan)" },
       { label: "Current Level", val: `${bt.CurrentPct}%`, detail: `Delta ${delta >= 0 ? "+" : ""}${delta}% (${bt.RatePctPerHr}%/hr)`, color: bt.IsCharging ? "var(--green)" : "var(--amber)" },
       { label: bt.IsCharging ? "Est. Time to 100%" : "Est. Runtime", val: bt.IsCharging ? fmtRt(bt.EstTimeToFullSec) : fmtRt(bt.EstRemainingSec), detail: bt.IsCharging ? `Avg ${bt.AvgRateW} W` : `100%->0%: ${fmtRt(bt.EstFullRuntimeSec)}`, color: "var(--purple)" },
       { label: "Measured Energy (Wh)", val: `${(bt.IntegratedWh || 0).toFixed(2)} Wh`, detail: bt.EstTrueFullWh > 0 ? `Est. True Pack: ${bt.EstTrueFullWh.toFixed(1)} Wh` : "Waiting for >= 1.5% delta", color: "var(--sky)" }
@@ -605,29 +689,33 @@ priv const HTML_TAIL: str = r##";
         ${bv.Checks.map(c => `<tr><td><span class="badge ${clsOf(c.Grade)}">${c.Grade}</span></td><td><strong>${c.Name}</strong></td><td>${c.Reading}</td><td>${c.Detail}</td></tr>`).join("")}
         </tbody></table></div>`;
     }
-    const bpts = bt.Points;
-    const cv = document.getElementById("chartBat"), lg = document.getElementById("legBat");
-    const col = bt.IsCharging ? "#22c55e" : "#f59e0b";
-    lg.innerHTML = `<span class="legend-item"><span class="swatch" style="background:${col}"></span>Battery Level (%)</span><span class="legend-item"><span class="swatch" style="background:#f472b6"></span>Power Rate (W)</span>`;
-    function drawBat() {
-      const r = cv.parentElement.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
-      cv.width = Math.max(300, Math.floor(r.width*dpr)); cv.height = Math.max(180, Math.floor(r.height*dpr));
-      const ctx = cv.getContext("2d"); ctx.scale(dpr, dpr);
-      const W = r.width, H = r.height, pL = 48, pR = 24, pT = 18, pB = 28, pW = W-pL-pR, pH = H-pT-pB;
-      const maxT = Math.max(1, bpts[bpts.length-1].t);
-      const xOf = t => pL + (t/maxT)*pW, yOf = v => pT + pH - (v/100)*pH;
-      ctx.clearRect(0,0,W,H); ctx.strokeStyle = "#21262d"; ctx.font = "11px Segoe UI, sans-serif";
-      for (let i=0;i<=4;i++) {
-        const y = pT+(pH/4)*i; ctx.beginPath(); ctx.moveTo(pL,y); ctx.lineTo(W-pR,y); ctx.stroke();
-        ctx.fillStyle = "#8b9bb4"; ctx.textAlign = "right"; ctx.fillText(`${100-i*25}%`, pL-6, y+4);
+    if (bpts.length > 0) {
+      const cv = document.getElementById("chartBat"), lg = document.getElementById("legBat");
+      const col = bt.IsCharging ? "#22c55e" : "#f59e0b";
+      lg.innerHTML = `<span class="legend-item"><span class="swatch" style="background:${col}"></span>Battery Level (%)</span><span class="legend-item"><span class="swatch" style="background:#f472b6"></span>Power Rate (W)</span>`;
+      function drawBat() {
+        const r = cv.parentElement.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+        cv.width = Math.max(300, Math.floor(r.width*dpr)); cv.height = Math.max(180, Math.floor(r.height*dpr));
+        const ctx = cv.getContext("2d"); ctx.scale(dpr, dpr);
+        const W = r.width, H = r.height, pL = 48, pR = 24, pT = 18, pB = 28, pW = W-pL-pR, pH = H-pT-pB;
+        const maxT = Math.max(1, bpts[bpts.length-1].t);
+        const xOf = t => pL + (t/maxT)*pW, yOf = v => pT + pH - (v/100)*pH;
+        ctx.clearRect(0,0,W,H); ctx.strokeStyle = "#21262d"; ctx.font = "11px Segoe UI, sans-serif";
+        for (let i=0;i<=4;i++) {
+          const y = pT+(pH/4)*i; ctx.beginPath(); ctx.moveTo(pL,y); ctx.lineTo(W-pR,y); ctx.stroke();
+          ctx.fillStyle = "#8b9bb4"; ctx.textAlign = "right"; ctx.fillText(`${100-i*25}%`, pL-6, y+4);
+        }
+        ctx.strokeStyle = col; ctx.lineWidth = 2.6; ctx.beginPath();
+        bpts.forEach((p,i) => { const x = xOf(p.t), y = yOf(p.pct); if (i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y); });
+        ctx.stroke();
+        bpts.forEach(p => { ctx.fillStyle = col; ctx.fillRect(xOf(p.t)-3, yOf(p.pct)-3, 6, 6); });
       }
-      ctx.strokeStyle = col; ctx.lineWidth = 2.6; ctx.beginPath();
-      bpts.forEach((p,i) => { const x = xOf(p.t), y = yOf(p.pct); if (i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y); });
-      ctx.stroke();
-      bpts.forEach(p => { ctx.fillStyle = col; ctx.fillRect(xOf(p.t)-3, yOf(p.pct)-3, 6, 6); });
+      drawBat(); window.addEventListener("resize", drawBat);
+      document.getElementById("batTbody").innerHTML = bpts.map((p,i) => `<tr><td>${i+1}</td><td>${p.ts}</td><td>${fmtHms(p.t)}</td><td class="num"><strong>${p.pct.toFixed(1)}%</strong></td><td class="num">${p.mwh}</td><td class="num">${p.w >= 0 ? "+" : ""}${p.w.toFixed(1)} W</td><td class="num">${(p.mv/1000).toFixed(2)} V</td><td>${p.state}</td></tr>`).join("");
+    } else {
+      document.getElementById("batChartCard").style.display = "none";
+      document.getElementById("batTableCard").style.display = "none";
     }
-    drawBat(); window.addEventListener("resize", drawBat);
-    document.getElementById("batTbody").innerHTML = bpts.map((p,i) => `<tr><td>${i+1}</td><td>${p.ts}</td><td>${fmtHms(p.t)}</td><td class="num"><strong>${p.pct.toFixed(1)}%</strong></td><td class="num">${p.mwh}</td><td class="num">${p.w >= 0 ? "+" : ""}${p.w.toFixed(1)} W</td><td class="num">${(p.mv/1000).toFixed(2)} V</td><td>${p.state}</td></tr>`).join("");
   }
 })();
 </script>

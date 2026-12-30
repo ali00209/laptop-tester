@@ -6,6 +6,7 @@ extern service HwNative {
     fn poll_battery_live(mut buf: [u8]) -> u64 = "hw_stress_poll_battery_live"
     fn poll_telemetry(mut buf: [u8]) -> u64 = "hw_stress_poll_telemetry"
     fn job_start(kind: u32, duration_sec: u32, alloc_mb: u32, scratch: [u8]) -> i32 = "hw_stress_job_start"
+    fn set_cpu_load_pct(pct: i32) -> () = "hw_stress_set_cpu_load_pct"
     fn job_poll(mut buf: [u8]) -> u64 = "hw_stress_job_poll"
     fn job_cancel() -> () = "hw_stress_job_cancel"
     fn job_wait_stop() -> () = "hw_stress_job_wait_stop"
@@ -305,6 +306,10 @@ pub fn parse_telemetry_text(raw: str, t_sec: f64, phase: str) -> TelemetrySample
         }
     }
     sample
+}
+
+pub fn set_cpu_load_pct(pct: i32) needs { HwNative } {
+    HwNative.set_cpu_load_pct(pct)
 }
 
 pub fn start_stress_job(work: PhaseWork, duration_sec: u64, alloc_mb: u32, scratch_path: str) -> i32 needs { HwNative } {

@@ -11,6 +11,8 @@ pub enum Msg {
     StopSuite
     SetBatteryMode { mode: BatteryTestMode }
     SetBatteryInterval { sec: u64 }
+    SetBatteryLoadPct { pct: u64 }
+    StepBatteryLoadPct { delta: i32 }
     StartBatteryTest
     StopBatteryTest
     ClearBatteryTest
@@ -27,7 +29,7 @@ pub enum Msg {
     DpToggleOverlay
     DpToggleHud
     DpToggleAutoCycle
-    DpSetVerdict { pass: bool }
+    DiagSetVerdict { idx: u64, verdict: HwTestVerdict }
     ToggleFullscreen
     WindowChanged { w: f32, h: f32 }
     WinMinimize
@@ -58,7 +60,7 @@ pub enum Msg {
     SpkNativeToggleMute
     RetryHwinfo
     DismissHwinfoWarn
-    ExportReport
+    ExportReport { scope: ReportScope }
     OpenLastReport
     ClearHistory
     Quit
@@ -342,6 +344,7 @@ priv fn launch_current_phase(mut st: AppState) needs { HwNative } {
     if p.work is .Idle {
         st.active_job = false
     } else {
+        set_cpu_load_pct(100)
         let alloc_mb = compute_alloc_mb(st.specs.avail_ram_mb, p.alloc_pct, p.alloc_cap_mb)
         let scratch = "${st.output_dir}\\blood_disk_stress.tmp"
         let rc = start_stress_job(p.work, p.duration_sec, alloc_mb, scratch)
@@ -512,6 +515,17 @@ pub fn set_battery_interval(mut st: AppState, sec: u64) {
     st.bat_test.status_msg = "Recording interval set to ${st.bat_test.interval_sec}s."
 }
 
+pub fn set_battery_load_pct(mut st: AppState, pct: u64) needs { HwNative } {
+    let clamped = std.num.clamp<u64>(pct, 5u64, 100u64)
+    st.bat_test.load_pct = clamped
+    if st.bat_test.running && (st.bat_test.mode is .DischargingLoad) {
+        set_cpu_load_pct(clamped.to_i32())
+        st.bat_test.status_msg = "Discharging at ${clamped}% CPU load target (recording every ${st.bat_test.interval_sec}s)..."
+    } else {
+        st.bat_test.status_msg = "Discharge CPU load target set to ${clamped}%."
+    }
+}
+
 pub fn start_battery_test(mut st: AppState) needs { HwNative } {
     if st.running || st.bat_test.running { return }
     st.battery = query_battery_info()
@@ -526,6 +540,7 @@ pub fn start_battery_test(mut st: AppState) needs { HwNative } {
     let mode = st.bat_test.mode
     let interval = st.bat_test.interval_sec
     let floor = st.bat_test.safety_floor_pct
+    let load_pct = std.num.clamp<u64>(st.bat_test.load_pct, 5u64, 100u64)
 
     st.bat_test = BatteryTestSession {
         running: true
@@ -533,6 +548,7 @@ pub fn start_battery_test(mut st: AppState) needs { HwNative } {
         mode
         interval_sec: interval
         safety_floor_pct: floor
+        load_pct
         started_at: started
         ended_at: ""
         elapsed_sec: 0.0
@@ -543,7 +559,11 @@ pub fn start_battery_test(mut st: AppState) needs { HwNative } {
         current_mwh: mwh
         min_pct: lvl
         max_pct: lvl
-        status_msg: "Running ${battery_mode_label(mode)} (recording every ${interval}s)..."
+        status_msg: if mode is .DischargingLoad {
+            "Running Discharging Test at ${load_pct}% CPU load (recording every ${interval}s)..."
+        } else {
+            "Running ${battery_mode_label(mode)} (recording every ${interval}s)..."
+        }
     }
 
     if mode is .Charging && !st.battery_live.ac_online {
@@ -558,6 +578,7 @@ pub fn start_battery_test(mut st: AppState) needs { HwNative } {
             st.bat_test.status_msg = "Battery (${fmt_f64_1(lvl)}%) is at/below ${fmt_f64_0(floor)}% safety floor; charge before load discharge test."
             return
         }
+        set_cpu_load_pct(load_pct.to_i32())
         let rc = start_stress_job(.Cpu, 60u64, 1024u32, "${st.output_dir}\\blood_bat_tmp.tmp")
         st.bat_test.load_active = rc == 0
     }
@@ -587,9 +608,11 @@ pub fn clear_battery_test(mut st: AppState) {
     if st.bat_test.running { return }
     let mode = st.bat_test.mode
     let interval = st.bat_test.interval_sec
+    let load_pct = st.bat_test.load_pct
     st.bat_test = BatteryTestSession {
         mode
         interval_sec: interval
+        load_pct
     }
 }
 
@@ -649,6 +672,7 @@ priv fn step_battery_test(mut st: AppState) needs { HwNative } {
         }
         let poll = poll_stress_job()
         if !poll.running {
+            set_cpu_load_pct(st.bat_test.load_pct.to_i32())
             let rc = start_stress_job(.Cpu, 60u64, 1024u32, "${st.output_dir}\\blood_bat_tmp.tmp")
             st.bat_test.load_active = rc == 0
         }
@@ -713,7 +737,7 @@ pub fn handle_tick(mut st: AppState, dt_sec: f64) needs { HwNative } {
     }
 }
 
-pub fn export_and_open_report(mut st: AppState) needs { HwNative, std.sys.Fs } {
+pub fn export_and_open_report(mut st: AppState, scope: ReportScope) needs { HwNative, std.sys.Fs } {
     if st.specs.test_start.is_empty() {
         st.specs.test_start = get_local_time_str(0u32)
     }
@@ -721,14 +745,15 @@ pub fn export_and_open_report(mut st: AppState) needs { HwNative, std.sys.Fs } {
         st.specs.test_end = get_local_time_str(0u32)
     }
     let ts = get_local_time_str(1u32)
-    let path = "${st.output_dir}\\blood_stress_report_${ts}.html"
-    let html = build_html_report(st.specs, st.battery, st.phase_records.view_of(), st.samples.view_of(), st.bat_test, st.oem_match)
+    let prefix = report_scope_prefix(scope)
+    let path = "${st.output_dir}\\${prefix}_${ts}.html"
+    let html = build_html_report(st.specs, st.battery, st.phase_records.view_of(), st.samples.view_of(), st.bat_test, st.oem_match, st.diag, scope)
     let ok = try std.sys.write_text(path, html)
     match move ok {
         .Ok(_) => {
             st.last_report_path = path.clone()
             let _ = open_path_in_shell(path)
-            st.status_line = "Report exported & opened: $path"
+            st.status_line = "${report_scope_title(scope)} exported: $path"
         }
         .Err(_) => {
             st.status_line = "Error writing HTML report to $path"

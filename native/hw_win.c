@@ -943,6 +943,14 @@ static void ensure_job_lock(void) {
 }
 
 /* --- CPU Stress --- */
+static volatile LONG g_cpu_load_pct = 100;
+
+void hw_stress_set_cpu_load_pct(int32_t pct) {
+    if (pct < 5) pct = 5;
+    if (pct > 100) pct = 100;
+    InterlockedExchange(&g_cpu_load_pct, (LONG)pct);
+}
+
 typedef struct {
     int idx;
     double end_time;
@@ -957,16 +965,54 @@ static DWORD WINAPI cpu_worker_proc(LPVOID p) {
     double c = 1.41421356;
     double d = 2.71828182;
     int64_t local_ops = 0;
+
+    /* Slight stagger per thread so partial-load PWM windows smooth total package power */
+    LONG init_pct = InterlockedCompareExchange(&g_cpu_load_pct, 0, 0);
+    if (init_pct < 100 && arg->idx > 0) {
+        Sleep((DWORD)((arg->idx % 5) * 3));
+    }
+
     while (!InterlockedCompareExchange(arg->cancel, 0, 0) && now_sec() < arg->end_time) {
-        for (int i = 0; i < 4096; i++) {
-            a = a * b + c;
-            b = b * d - a * 0.000001;
-            c = sqrt(fabs(a) + 1.0);
-            d = sin(c) * cos(b) + 1.5;
-            if (a > 1e10 || a < -1e10) a = 1.000001;
-            if (b > 1e10 || b < -1e10) b = 0.999999;
+        LONG pct = InterlockedCompareExchange(&g_cpu_load_pct, 0, 0);
+        if (pct >= 100) {
+            for (int i = 0; i < 4096; i++) {
+                a = a * b + c;
+                b = b * d - a * 0.000001;
+                c = sqrt(fabs(a) + 1.0);
+                d = sin(c) * cos(b) + 1.5;
+                if (a > 1e10 || a < -1e10) a = 1.000001;
+                if (b > 1e10 || b < -1e10) b = 0.999999;
+            }
+            local_ops += 4096LL * 8LL;
+        } else {
+            if (pct < 5) pct = 5;
+            const double window_sec = 0.050; /* 50 ms PWM period */
+            double busy_sec = window_sec * ((double)pct / 100.0);
+            double slice_start = now_sec();
+            double busy_end = slice_start + busy_sec;
+            if (busy_end > arg->end_time) busy_end = arg->end_time;
+
+            while (!InterlockedCompareExchange(arg->cancel, 0, 0) && now_sec() < busy_end) {
+                for (int i = 0; i < 512; i++) {
+                    a = a * b + c;
+                    b = b * d - a * 0.000001;
+                    c = sqrt(fabs(a) + 1.0);
+                    d = sin(c) * cos(b) + 1.5;
+                    if (a > 1e10 || a < -1e10) a = 1.000001;
+                    if (b > 1e10 || b < -1e10) b = 0.999999;
+                }
+                local_ops += 512LL * 8LL;
+            }
+
+            double now_t = now_sec();
+            double slice_end = slice_start + window_sec;
+            if (slice_end > arg->end_time) slice_end = arg->end_time;
+            double rem_sec = slice_end - now_t;
+            if (rem_sec > 0.001 && !InterlockedCompareExchange(arg->cancel, 0, 0)) {
+                DWORD ms = (DWORD)(rem_sec * 1000.0);
+                if (ms > 0) Sleep(ms);
+            }
         }
-        local_ops += 4096LL * 8LL;
     }
     if (a == 123456.789 && d == 987654.321) {
         InterlockedExchange(arg->cancel, 1);
@@ -982,6 +1028,7 @@ static double run_cpu_kernel(uint32_t duration_sec, volatile LONG *cancel) {
     if (threads < 1) threads = 1;
     if (threads > 64) threads = 64;
 
+    timeBeginPeriod(1);
     CpuWorkerArg args[64];
     HANDLE hs[64];
     double t0 = now_sec();
@@ -1000,6 +1047,7 @@ static double run_cpu_kernel(uint32_t duration_sec, volatile LONG *cancel) {
         WaitForMultipleObjects((DWORD)created, hs, TRUE, INFINITE);
         for (int i = 0; i < created; i++) CloseHandle(hs[i]);
     }
+    timeEndPeriod(1);
     double dt = now_sec() - t0;
     if (dt < 0.001) dt = 0.001;
     int64_t total = 0;

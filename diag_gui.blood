@@ -63,17 +63,9 @@ priv fn draw_dead_pixel_panel(s: AppState, mut v: ui.View<Msg>) {
         }
 
         v.row("dp_meta", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
-            v.row("dp_sw", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
-                sharp_toggle(mut v, "dp_auto", "Auto-Cycle (3s)", d.dp_auto_cycle, Msg.DpToggleAutoCycle)
-                let vtone: SharpTone = if d.dp_verdict == "PASS (0 Defects)" { .Ok } else if d.dp_verdict == "Defect Found" { .Danger } else { .Neutral }
-                sharp_badge(mut v, "dp_v", "VERDICT: ${d.dp_verdict}", vtone)
-            }
-            v.row("dp_vbtns", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }) { mut v =>
-                let pass_st: SharpBtnState = if d.dp_verdict == "PASS (0 Defects)" { .Selected } else { .Enabled }
-                let fail_st: SharpBtnState = if d.dp_verdict == "Defect Found" { .Selected } else { .Enabled }
-                sharp_button(mut v, "dp_pass", "Mark Pass", SharpBtnSpec { kind: .Secondary, state: pass_st, size: .Sm, icon: "checkmark" }, Msg.DpSetVerdict { pass: true })
-                sharp_button(mut v, "dp_fail", "Mark Defect Found", SharpBtnSpec { kind: .Danger, state: fail_st, size: .Sm, icon: "xmark" }, Msg.DpSetVerdict { pass: false })
-            }
+            sharp_toggle(mut v, "dp_auto", "Auto-Cycle (3s)", d.dp_auto_cycle, Msg.DpToggleAutoCycle)
+            let h_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(p_muted()), opacity: 1.0 })
+            v.text("dp_hint", "Use the Inspection Verdict bar above to mark Pass or Defect Found.", h_st)
         }
 
         let p_labels: [str; 10] = ["Red", "Green", "Blue", "White", "Black", "Cyan", "Magenta", "Yellow", "Gray", "Grid"]
@@ -641,12 +633,64 @@ priv fn draw_speakers_panel(s: AppState, mut v: ui.View<Msg>) {
     }
 }
 
-pub fn draw_diagnostics_tab(s: AppState, mut v: ui.View<Msg>) {
-    let sub_labels: [str; 7] = ["Dead Pixel", "Refresh Rate", "Camera", "Keyboard", "Touchpad", "Microphone", "Speakers"]
-    let sub_icons: [str; 7] = ["paintpalette", "timer", "camera", "keyboard", "hand.tap", "mic", "speaker.wave.2"]
-    sharp_tabs_icons(mut v, "diag_sub_tabs", sub_labels, sub_icons, s.diag.sub_tab) { idx =>
-        Msg.SelectDiagSubTab { idx }
+priv fn draw_hw_verdict_bar(d: DiagState, idx: u64, mut v: ui.View<Msg>) {
+    let cur = get_diag_verdict(d, idx)
+    let (accent, tone) = match cur {
+        HwTestVerdict.Pass => (p_green(), SharpTone.Ok)
+        HwTestVerdict.Defect => (p_red(), SharpTone.Danger)
+        HwTestVerdict.NotInspected => (p_border_strong(), SharpTone.Neutral)
     }
+    let bar_st = v.style(ui.Style {
+        bg: .Some(p_surface())
+        border: .Some(accent)
+        border_w: 1.0
+        radius: 0.0
+        pad: ui.Insets.all(0.0)
+        opacity: 1.0
+    })
+    v.row("hw_verdict_bar", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: bar_st }) { mut v =>
+        let strip_st = v.style(ui.Style { bg: .Some(accent), radius: 0.0, opacity: 1.0 })
+        v.rect("v_strip", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fill, style: strip_st })
+        let pad_st = v.style(ui.Style { pad: ui.Insets.xy(12.0, 8.0), radius: 0.0, opacity: 1.0 })
+        v.row("v_inner", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 10.0, style: pad_st }) { mut v =>
+            v.row("v_left", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                let lbl_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
+                v.text("vl", "${hw_test_name(idx)} Verdict:", lbl_st)
+                sharp_badge(mut v, "vb", hw_verdict_label(cur), tone)
+            }
+            v.row("v_btns", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                let pass_st: SharpBtnState = if cur is .Pass { .Selected } else { .Enabled }
+                let fail_st: SharpBtnState = if cur is .Defect { .Selected } else { .Enabled }
+                let clr_st: SharpBtnState = if cur is .NotInspected { .Disabled } else { .Enabled }
+                sharp_button(mut v, "hw_pass", "Mark Pass", SharpBtnSpec { kind: .Secondary, state: pass_st, size: .Sm, icon: "checkmark" }, Msg.DiagSetVerdict { idx, verdict: .Pass })
+                sharp_button(mut v, "hw_fail", "Mark Defect Found", SharpBtnSpec { kind: .Danger, state: fail_st, size: .Sm, icon: "xmark" }, Msg.DiagSetVerdict { idx, verdict: .Defect })
+                sharp_button(mut v, "hw_clr", "Clear", SharpBtnSpec { kind: .Secondary, state: clr_st, size: .Sm, icon: "arrow.clockwise" }, Msg.DiagSetVerdict { idx, verdict: .NotInspected })
+            }
+        }
+    }
+}
+
+pub fn draw_diagnostics_tab(s: AppState, mut v: ui.View<Msg>) {
+    let (pass_n, defect_n, pending_n) = count_diag_verdicts(s.diag)
+    v.row("diag_top_bar", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+        let sub_labels: [str; 7] = ["Dead Pixel", "Refresh Rate", "Camera", "Keyboard", "Touchpad", "Microphone", "Speakers"]
+        let sub_icons: [str; 7] = ["paintpalette", "timer", "camera", "keyboard", "hand.tap", "mic", "speaker.wave.2"]
+        sharp_tabs_icons(mut v, "diag_sub_tabs", sub_labels, sub_icons, s.diag.sub_tab) { idx =>
+            Msg.SelectDiagSubTab { idx }
+        }
+        v.row("diag_sum", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            sharp_badge(mut v, "ds_p", "PASS: ${pass_n}/7", if pass_n == 7u64 { .Ok } else if pass_n > 0u64 { .Info } else { .Neutral })
+            if defect_n > 0u64 {
+                sharp_badge(mut v, "ds_d", "DEFECTS: ${defect_n}", .Danger)
+            }
+            if pending_n > 0u64 && defect_n == 0u64 {
+                sharp_badge(mut v, "ds_u", "PENDING: ${pending_n}", .Neutral)
+            }
+            sharp_button(mut v, "ds_exp", "Export Hardware Report", SharpBtnSpec { kind: .Secondary, state: .Enabled, size: .Sm, icon: "square.and.arrow.down" }, Msg.ExportReport { scope: .Hardware })
+        }
+    }
+
+    draw_hw_verdict_bar(s.diag, s.diag.sub_tab, mut v)
 
     match s.diag.sub_tab {
         0u64 => draw_dead_pixel_panel(s, mut v)

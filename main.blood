@@ -64,6 +64,12 @@ pub fn main() -> u8 {
                     Msg.StopSuite => stop_suite(mut s)
                     Msg.SetBatteryMode { mode } => set_battery_mode(mut s, mode)
                     Msg.SetBatteryInterval { sec } => set_battery_interval(mut s, sec)
+                    Msg.SetBatteryLoadPct { pct } => set_battery_load_pct(mut s, pct)
+                    Msg.StepBatteryLoadPct { delta } => {
+                        let cur = s.bat_test.load_pct.to_i64()
+                        let next = std.num.clamp<i64>(cur + delta.to_i64(), 5, 100).to_u64()
+                        set_battery_load_pct(mut s, next)
+                    }
                     Msg.StartBatteryTest => start_battery_test(mut s)
                     Msg.StopBatteryTest => stop_battery_test(mut s, "Stopped by user")
                     Msg.ClearBatteryTest => clear_battery_test(mut s)
@@ -134,9 +140,7 @@ pub fn main() -> u8 {
                         s.diag.dp_auto_cycle = !s.diag.dp_auto_cycle
                         s.diag.dp_cycle_acc = 0.0
                     }
-                    Msg.DpSetVerdict { pass } => {
-                        s.diag.dp_verdict = if pass { "PASS (0 Defects)" } else { "Defect Found" }
-                    }
+                    Msg.DiagSetVerdict { idx, verdict } => set_diag_verdict(mut s.diag, idx, verdict)
                     Msg.ToggleFullscreen => {
                         s.titlebar_configured = false
                         cmds.fullscreen()
@@ -246,7 +250,7 @@ pub fn main() -> u8 {
                         }
                     }
                     Msg.DismissHwinfoWarn => s.hwinfo_warn_dismissed = true
-                    Msg.ExportReport => export_and_open_report(mut s)
+                    Msg.ExportReport { scope } => export_and_open_report(mut s, scope)
                     Msg.OpenLastReport => {
                         if !s.last_report_path.is_empty() {
                             let _ = open_path_in_shell(s.last_report_path)

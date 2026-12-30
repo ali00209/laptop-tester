@@ -182,7 +182,7 @@ priv fn draw_custom_titlebar(s: AppState, mut v: ui.View<Msg>) {
                 sharp_button(mut v, "run_full", "Run Full Suite", SharpBtnSpec { kind: .Primary, state: run_state, size: .Sm, fixed_w: 122.0, icon: "play.fill" }, Msg.RequestStartSuite { preset: .FullSuite })
                 sharp_button(mut v, "run_quick", "Quick Suite", SharpBtnSpec { kind: .Secondary, state: run_state, size: .Sm, fixed_w: 104.0, icon: "bolt" }, Msg.RequestStartSuite { preset: .QuickSuite })
                 sharp_button(mut v, "stop", "Stop", SharpBtnSpec { kind: .Danger, state: stop_state, size: .Sm, fixed_w: 72.0, icon: "stop.fill" }, Msg.StopSuite)
-                sharp_button(mut v, "export", "Export HTML", SharpBtnSpec { kind: .Secondary, state: .Enabled, size: .Sm, fixed_w: 112.0, icon: "square.and.arrow.down" }, Msg.ExportReport)
+                sharp_button(mut v, "export", "Export HTML", SharpBtnSpec { kind: .Secondary, state: .Enabled, size: .Sm, fixed_w: 112.0, icon: "square.and.arrow.down" }, Msg.ExportReport { scope: .Full })
             }
             v.row("tb_win", ui.Box { w: .Fixed { pt: 138.0 }, h: .Fill, align: .Center, gap: 0.0 }) { mut v =>
                 draw_win_ctrl_btn(mut v, "w_min", .Minimize, Msg.WinMinimize)
@@ -350,6 +350,18 @@ priv fn draw_dashboard_tab(s: AppState, mut v: ui.View<Msg>) {
 
 priv fn draw_benchmarks_tab(s: AppState, mut v: ui.View<Msg>) {
     let card_st = sharp_card_style(mut v)
+    v.row("bench_hdr", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 12.0, style: card_st }) { mut v =>
+        v.col("bh_t", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            let h_st = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
+            let sub_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(p_muted()), opacity: 1.0 })
+            v.text("h", "Stress & Thermal Benchmarks", h_st)
+            v.text("sub", "CPU, Memory, Disk, GPU D3D11, Combined Burn-In, thermal curves, and live sensor snapshots.", sub_st)
+        }
+        v.row("bh_acts", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            sharp_button(mut v, "exp_bench", "Export Benchmarks Report", SharpBtnSpec { kind: .Secondary, state: .Enabled, size: .Md, icon: "square.and.arrow.down" }, Msg.ExportReport { scope: .Benchmarks })
+        }
+    }
+
     let cols: [ui.GridTrack; 2] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }]
     v.grid("bench_grid", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, cols) { mut v =>
         v.col("bc_cpu", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: card_st }) { mut v =>
@@ -444,6 +456,7 @@ priv fn draw_battery_test_tab(s: AppState, mut v: ui.View<Msg>) {
                 sharp_button(mut v, "bt_start", "Start Battery Test", SharpBtnSpec { kind: .Primary, state: if can_start { .Enabled } else { .Disabled }, size: .Md, icon: "play.fill" }, Msg.StartBatteryTest)
                 sharp_button(mut v, "bt_stop", "Stop Test", SharpBtnSpec { kind: .Danger, state: if bt.running { .Enabled } else { .Disabled }, size: .Md, icon: "stop.fill" }, Msg.StopBatteryTest)
                 sharp_button(mut v, "bt_clear", "Clear Log", SharpBtnSpec { kind: .Secondary, state: if bt.running || bt.points.len() == 0u64 { .Disabled } else { .Enabled }, size: .Md, icon: "trash" }, Msg.ClearBatteryTest)
+                sharp_button(mut v, "bt_export", "Export Battery Report", SharpBtnSpec { kind: .Secondary, state: .Enabled, size: .Md, icon: "square.and.arrow.down" }, Msg.ExportReport { scope: .Battery })
             }
         }
 
@@ -486,6 +499,28 @@ priv fn draw_battery_test_tab(s: AppState, mut v: ui.View<Msg>) {
                         _ => 60u64
                     }
                     Msg.SetBatteryInterval { sec }
+                }
+            }
+        }
+
+        // Configurable CPU Load % bar (active in Discharging CPU Load mode — adjustable live!)
+        if bt.mode is .DischargingLoad {
+            v.row("load_pct_row", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+                v.row("lp_l", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                    let ll_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD), color: .Some(p_muted()), opacity: 1.0 })
+                    v.text("ll", "CPU LOAD %:", ll_st)
+                    let lp = bt.load_pct
+                    sharp_button(mut v, "lp_10", "10%", SharpBtnSpec { kind: .Secondary, state: if lp == 10u64 { .Selected } else { .Enabled }, size: .Sm }, Msg.SetBatteryLoadPct { pct: 10u64 })
+                    sharp_button(mut v, "lp_25", "25%", SharpBtnSpec { kind: .Secondary, state: if lp == 25u64 { .Selected } else { .Enabled }, size: .Sm }, Msg.SetBatteryLoadPct { pct: 25u64 })
+                    sharp_button(mut v, "lp_50", "50%", SharpBtnSpec { kind: .Secondary, state: if lp == 50u64 { .Selected } else { .Enabled }, size: .Sm }, Msg.SetBatteryLoadPct { pct: 50u64 })
+                    sharp_button(mut v, "lp_75", "75%", SharpBtnSpec { kind: .Secondary, state: if lp == 75u64 { .Selected } else { .Enabled }, size: .Sm }, Msg.SetBatteryLoadPct { pct: 75u64 })
+                    sharp_button(mut v, "lp_100", "100%", SharpBtnSpec { kind: .Secondary, state: if lp == 100u64 { .Selected } else { .Enabled }, size: .Sm }, Msg.SetBatteryLoadPct { pct: 100u64 })
+                    sharp_button(mut v, "lp_dn", "5%", SharpBtnSpec { kind: .Secondary, state: if lp <= 5u64 { .Disabled } else { .Enabled }, size: .Sm, icon: "minus" }, Msg.StepBatteryLoadPct { delta: -5 })
+                    sharp_button(mut v, "lp_up", "5%", SharpBtnSpec { kind: .Secondary, state: if lp >= 100u64 { .Disabled } else { .Enabled }, size: .Sm, icon: "plus" }, Msg.StepBatteryLoadPct { delta: 5 })
+                }
+                v.row("lp_r", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    sharp_badge(mut v, "lp_tgt", "TARGET: ${bt.load_pct}%", .Accent)
+                    sharp_badge(mut v, "lp_cur", "LIVE CPU: ${fmt_f64_0(s.latest.cpu_usage)}%", .Info)
                 }
             }
         }
@@ -1241,7 +1276,12 @@ priv fn draw_battery_floating_overlay(s: AppState, mut v: ui.View<Msg>) {
                 v.row("ov_top", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
                     let big_st = v.style(ui.Style { font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD), color: .Some(if bl.charging { p_green_fg() } else { p_amber_fg() }), opacity: 1.0 })
                     v.text("pct", "${fmt_f64_1(bl.level_pct)}% (${d_sign}${fmt_f64_1(delta)}%)", big_st)
-                    sharp_badge(mut v, "mb", battery_mode_label(bt.mode), if bt.mode is .Charging { .Ok } else { .Warn })
+                    let mb_lbl = if bt.mode is .DischargingLoad {
+                        "Discharging (${bt.load_pct}% Load)"
+                    } else {
+                        battery_mode_label(bt.mode)
+                    }
+                    sharp_badge(mut v, "mb", mb_lbl, if bt.mode is .Charging { .Ok } else { .Warn })
                 }
 
                 sharp_progress_bar(mut v, "ov_bar", (bl.level_pct / 100.0).to_f32(), if bl.charging { p_green() } else { p_amber() })

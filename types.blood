@@ -1,6 +1,41 @@
 namespace stress_suite
 
 @derive(Copy, Eq)
+pub enum ReportScope {
+    Full
+    Benchmarks
+    Hardware
+    Battery
+}
+
+pub fn report_scope_code(scope: ReportScope) -> str {
+    match scope {
+        ReportScope.Full => "full"
+        ReportScope.Benchmarks => "benchmarks"
+        ReportScope.Hardware => "hardware"
+        ReportScope.Battery => "battery"
+    }
+}
+
+pub fn report_scope_title(scope: ReportScope) -> str {
+    match scope {
+        ReportScope.Full => "Blood Hardware Stress & Diagnostic Suite Report"
+        ReportScope.Benchmarks => "Blood Benchmarks & Thermal Stress Report"
+        ReportScope.Hardware => "Blood Hardware Diagnostic Tests Report"
+        ReportScope.Battery => "Blood Battery Charge & Discharge Report"
+    }
+}
+
+pub fn report_scope_prefix(scope: ReportScope) -> str {
+    match scope {
+        ReportScope.Full => "blood_stress_report"
+        ReportScope.Benchmarks => "blood_benchmarks_report"
+        ReportScope.Hardware => "blood_hardware_tests_report"
+        ReportScope.Battery => "blood_battery_report"
+    }
+}
+
+@derive(Copy, Eq)
 pub enum SuitePreset {
     FullSuite
     QuickSuite
@@ -89,6 +124,7 @@ pub struct BatteryTestSession {
     pub integrated_sec: f64 = 0.0
     pub last_energy_t_sec: f64 = 0.0
     pub est_true_full_wh: f64 = 0.0
+    pub load_pct: u64 = 50u64
     pub load_active: bool = false
     pub status_msg: str = "Select Charging or Discharging mode and interval, then press Start."
     pub points: Vec<BatteryPoint> = []

@@ -88,8 +88,16 @@ pub struct KeyDef {
     pub weight: f32 = 1.0
 }
 
+@derive(Copy, Eq)
+pub enum HwTestVerdict {
+    NotInspected
+    Pass
+    Defect
+}
+
 pub struct DiagState {
-    pub sub_tab: u64 = 0u64 // 0=DeadPixel, 1=RefreshRate, 2=Camera, 3=Keyboard, 4=Touchpad
+    pub sub_tab: u64 = 0u64 // 0=DeadPixel, 1=RefreshRate, 2=Camera, 3=Keyboard, 4=Touchpad, 5=Mic, 6=Speakers
+    pub verdicts: Vec<HwTestVerdict> = []
 
     // Dead Pixel Test
     pub dp_pattern: u64 = 0u64 // 0..9
@@ -97,7 +105,6 @@ pub struct DiagState {
     pub dp_show_hud: bool = true
     pub dp_auto_cycle: bool = false
     pub dp_cycle_acc: f64 = 0.0
-    pub dp_verdict: str = "Not inspected"
 
     // Refresh Rate Test
     pub display: DisplayInfo = DisplayInfo {}
@@ -177,6 +184,7 @@ pub fn init_diag_state() -> DiagState needs { HwNative } {
         native_vol_ok: nok
     }
     DiagState {
+        verdicts: Vec.filled<HwTestVerdict>(7u64, .NotInspected)
         display
         cam_probed: true
         cam_poll
@@ -187,6 +195,84 @@ pub fn init_diag_state() -> DiagState needs { HwNative } {
         kb_held: Vec.filled<u8>(256u64, 0u8)
         kb_prev: Vec.filled<u8>(256u64, 0u8)
         kb_tested: Vec.filled<u8>(256u64, 0u8)
+    }
+}
+
+pub fn hw_test_name(idx: u64) -> str {
+    match idx {
+        0u64 => "Dead Pixel Test"
+        1u64 => "Refresh Rate Test"
+        2u64 => "Camera Test"
+        3u64 => "Keyboard Test"
+        4u64 => "Touchpad Test"
+        5u64 => "Microphone Test"
+        _ => "Speakers Test"
+    }
+}
+
+pub fn hw_verdict_label(v: HwTestVerdict) -> str {
+    match v {
+        HwTestVerdict.NotInspected => "Not Inspected"
+        HwTestVerdict.Pass => "PASS"
+        HwTestVerdict.Defect => "DEFECT FOUND"
+    }
+}
+
+pub fn hw_verdict_code(v: HwTestVerdict) -> str {
+    match v {
+        HwTestVerdict.NotInspected => "pending"
+        HwTestVerdict.Pass => "pass"
+        HwTestVerdict.Defect => "defect"
+    }
+}
+
+pub fn get_diag_verdict(d: DiagState, idx: u64) -> HwTestVerdict {
+    if idx < d.verdicts.len() { d.verdicts[idx] } else { .NotInspected }
+}
+
+pub fn set_diag_verdict(mut d: DiagState, idx: u64, v: HwTestVerdict) {
+    if d.verdicts.len() < 7u64 {
+        d.verdicts = Vec.filled<HwTestVerdict>(7u64, .NotInspected)
+    }
+    if idx < d.verdicts.len() {
+        d.verdicts[idx] = v
+    }
+}
+
+pub fn count_diag_verdicts(d: DiagState) -> (u64, u64, u64) {
+    let pass: u64 = 0u64
+    let defect: u64 = 0u64
+    let pending: u64 = 0u64
+    for i in 0u64..7u64 {
+        match get_diag_verdict(d, i) {
+            HwTestVerdict.Pass => pass += 1u64
+            HwTestVerdict.Defect => defect += 1u64
+            HwTestVerdict.NotInspected => pending += 1u64
+        }
+    }
+    (pass, defect, pending)
+}
+
+pub fn hw_test_metric_summary(d: DiagState, idx: u64) -> str {
+    match idx {
+        0u64 => "${d.display.monitor} (${d.display.width}x${d.display.height} @ ${d.display.hz} Hz, 10 color/grid patterns)"
+        1u64 => if d.rf_poll.frames > 0u64 {
+            "DWM ${fmt_f64_2(d.display.dwm_hz)} Hz | Measured ${fmt_f64_2(d.rf_poll.measured_hz)} FPS (${d.rf_poll.frames} frames, ${d.rf_poll.dropped} drops, jitter ${fmt_f64_2(d.rf_poll.jitter_ms)} ms)"
+        } else {
+            "${d.display.width}x${d.display.height} @ ${d.display.hz} Hz (DWM ${fmt_f64_2(d.display.dwm_hz)} Hz)"
+        }
+        2u64 => if d.cam_poll.width > 0u64 {
+            "${d.cam_poll.device_name} | ${d.cam_poll.width}x${d.cam_poll.height} @ ${fmt_f64_1(d.cam_poll.fps)} FPS (${d.cam_poll.frames} frames)"
+        } else {
+            "${d.cam_poll.device_name} (${d.cam_poll.device_count} camera detected)"
+        }
+        3u64 => {
+            let (hit, total) = count_keyboard_tested(d.kb_tested.view_of())
+            "${hit}/${total} keys verified | Max ${d.kb_max_rollover}-key NKRO | ${d.kb_total_presses} presses"
+        }
+        4u64 => "Clicks L:${d.tp_left_clicks} R:${d.tp_right_clicks} M:${d.tp_middle_clicks} | Scroll U:${d.tp_scroll_up} D:${d.tp_scroll_down} H:${d.tp_scroll_left + d.tp_scroll_right} | ${fmt_u64_commas(d.tp_total_dist_px.to_u64())} pt"
+        5u64 => "${d.mic_poll.device_name} | Max Peak ${fmt_f64_1(d.mic_poll.max_peak_pct)}% (${fmt_f64_1(d.mic_poll.db_fs)} dBFS)"
+        _ => "${d.spk_device_name} | Native Vol ${d.spk_poll.native_vol_pct}% (${if d.spk_poll.native_muted { "Muted" } else { "Active" }})"
     }
 }
 

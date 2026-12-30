@@ -88,13 +88,35 @@ test "json_escape and html report generation" {
             BatteryPoint { t_sec: 300.0, ts: "22:35:00", level_pct: 45.0, capacity_mwh: 27000u64, rate_w: 35.5, voltage_mv: 16050u64, state: "Charging" },
         ]
     }
-    let html = build_html_report(specs, bat, phases.view_of(), samples.view_of(), bt, OemMatchResult {})
+    let diag = DiagState { verdicts: Vec.filled<HwTestVerdict>(7u64, .NotInspected) }
+    set_diag_verdict(mut diag, 0u64, .Pass)
+    set_diag_verdict(mut diag, 4u64, .Defect)
+    let (hp, hd, hu) = count_diag_verdicts(diag)
+    assert hp == 1u64
+    assert hd == 1u64
+    assert hu == 5u64
+    let html = build_html_report(specs, bat, phases.view_of(), samples.view_of(), bt, OemMatchResult {}, diag, .Full)
     assert html.contains("<!DOCTYPE html>")
+    assert html.contains("\"ReportScope\":\"full\"")
     assert html.contains("TEST-BOX")
     assert html.contains("820.5")
     assert html.contains("BatteryTest")
+    assert html.contains("HardwareTests")
+    assert html.contains("DEFECT FOUND")
     assert html.contains("2026-12-28 22:30:00")
     assert html.contains("</html>")
+
+    let html_bench = build_html_report(specs, bat, phases.view_of(), samples.view_of(), bt, OemMatchResult {}, diag, .Benchmarks)
+    assert html_bench.contains("\"ReportScope\":\"benchmarks\"")
+    assert html_bench.contains("Blood Benchmarks & Thermal Stress Report")
+
+    let html_hw = build_html_report(specs, bat, phases.view_of(), samples.view_of(), bt, OemMatchResult {}, diag, .Hardware)
+    assert html_hw.contains("\"ReportScope\":\"hardware\"")
+    assert html_hw.contains("Blood Hardware Diagnostic Tests Report")
+
+    let html_bat = build_html_report(specs, bat, phases.view_of(), samples.view_of(), bt, OemMatchResult {}, diag, .Battery)
+    assert html_bat.contains("\"ReportScope\":\"battery\"")
+    assert html_bat.contains("Blood Battery Charge & Discharge Report")
 }
 
 test "battery live parsing, elapsed formatting, and runtime estimators" {
