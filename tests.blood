@@ -149,6 +149,19 @@ test "per-core temp parsing and thermal spike diagnosis" {
     update_thermal_diag(mut td_ok, cool)
     let v_ok = analyze_thermal_spikes(td_ok, cool, 4)
     assert v_ok.overall is .Pass
+
+    // AMD Ryzen Tctl/Tdie + CCD and Intel Hybrid P-core/E-core parsing
+    let amd_raw = "META\t1\t10.0\t40.0\t8000\t90\t1\t15:00:00\nSENS\t1\tAMD Ryzen\tCPU (Tctl/Tdie)\tC\t68.00\t40.00\t85.00\nSENS\t1\tAMD Ryzen\tCCD1 (Tdie)\tC\t66.00\t39.00\t82.00\nSENS\t1\tAMD Ryzen\tCCD2 (Tdie)\tC\t59.00\t38.00\t75.00\n"
+    let amd_s = parse_telemetry_text(amd_raw, 1.0, "Idle")
+    assert amd_s.has_cpu_temp && amd_s.cpu_temp == 68.0
+    assert amd_s.core_temps.len() == 2u64
+    assert amd_s.core_spread_c == 7.0
+
+    let hyb_raw = "META\t1\t12.0\t45.0\t8000\t90\t1\t15:00:01\nSENS\t1\tIntel\tCPU Package\tC\t75.00\t40.00\t90.00\nSENS\t1\tIntel\tP-core 0\tC\t75.00\t40.00\t90.00\nSENS\t1\tIntel\tE-core 8\tC\t61.00\t38.00\t78.00\nSENS\t6\tIntel\tP-core 0 Clock\tMHz\t4900.00\t800.00\t5100.00\n"
+    let hyb_s = parse_telemetry_text(hyb_raw, 2.0, "Idle")
+    assert hyb_s.core_temps.len() == 2u64
+    assert hyb_s.core_spread_c == 14.0
+    assert hyb_s.max_core_clock_mhz == 4900.0
 }
 
 test "battery live parsing, elapsed formatting, and runtime estimators" {

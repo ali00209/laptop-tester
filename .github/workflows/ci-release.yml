@@ -89,6 +89,9 @@ jobs:
       - name: Blood Build (Windows x64)
         run: blood build stress_suite.main -o stress_suite.exe
 
+      - name: Embed Windows App Icon
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/embed_icon.ps1 -ExePath stress_suite.exe -IcoPath assets/app.ico
+
       - name: Package release archive & checksums
         run: |
           $dist = Join-Path $PWD "dist"

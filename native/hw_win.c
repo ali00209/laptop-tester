@@ -3256,9 +3256,133 @@ extern uint32_t blood_win_set_titlebar(
 #define DWMWCP_DONOTROUND 1
 #endif
 
+static void icon_fill_rect(uint32_t *px, int sz, int x0, int y0, int x1, int y1, uint32_t bgra) {
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > sz) x1 = sz;
+    if (y1 > sz) y1 = sz;
+    for (int y = y0; y < y1; y++) {
+        uint32_t *row = px + y * sz;
+        for (int x = x0; x < x1; x++) row[x] = bgra;
+    }
+}
+
+static void icon_draw_seg(uint32_t *px, int sz, float x0, float y0, float x1, float y1, float half_w, uint32_t bgra) {
+    float dx = x1 - x0, dy = y1 - y0;
+    float len = sqrtf(dx * dx + dy * dy);
+    int steps = (int)(len * 2.0f) + 2;
+    int r = (int)ceilf(half_w);
+    for (int i = 0; i <= steps; i++) {
+        float t = (float)i / (float)steps;
+        int cx = (int)lroundf(x0 + dx * t);
+        int cy = (int)lroundf(y0 + dy * t);
+        icon_fill_rect(px, sz, cx - r, cy - r, cx + r + 1, cy + r + 1, bgra);
+    }
+}
+
+static HICON create_app_hicon(int sz) {
+    BITMAPV5HEADER bi;
+    ZeroMemory(&bi, sizeof(bi));
+    bi.bV5Size = sizeof(bi);
+    bi.bV5Width = sz;
+    bi.bV5Height = -sz; /* top-down DIB */
+    bi.bV5Planes = 1;
+    bi.bV5BitCount = 32;
+    bi.bV5Compression = BI_BITFIELDS;
+    bi.bV5RedMask   = 0x00FF0000u;
+    bi.bV5GreenMask = 0x0000FF00u;
+    bi.bV5BlueMask  = 0x000000FFu;
+    bi.bV5AlphaMask = 0xFF000000u;
+
+    uint32_t *px = NULL;
+    HDC hdc = GetDC(NULL);
+    HBITMAP hbm_col = CreateDIBSection(hdc, (BITMAPINFO *)&bi, DIB_RGB_COLORS, (void **)&px, NULL, 0);
+    ReleaseDC(NULL, hdc);
+    if (!hbm_col || !px) return NULL;
+
+    /* Solid 100% opaque BGRA colors matching theme.blood */
+    const uint32_t c_bg     = 0xFF0D1117u;
+    const uint32_t c_surf   = 0xFF161B22u;
+    const uint32_t c_cobalt = 0xFF2563EBu;
+    const uint32_t c_sky    = 0xFF38BDF8u;
+    const uint32_t c_white  = 0xFFF0F6FCu;
+    const uint32_t c_green  = 0xFF22C55Eu;
+
+    float s = (float)sz;
+    icon_fill_rect(px, sz, 0, 0, sz, sz, c_bg);
+
+    int b0 = (int)lroundf(s * 0.125f);
+    int b1 = sz - b0;
+    int fw = (int)lroundf(s * 0.08f);
+    if (fw < 1) fw = 1;
+    int pw = (int)lroundf(s * 0.095f);
+    if (pw < 2) pw = 2;
+    int p1 = (int)lroundf(s * 0.34f) - pw / 2;
+    int p2 = (int)lroundf(s * 0.66f) - pw / 2;
+
+    /* 2 contact pins per edge */
+    icon_fill_rect(px, sz, p1, 0, p1 + pw, b0, c_sky);
+    icon_fill_rect(px, sz, p2, 0, p2 + pw, b0, c_sky);
+    icon_fill_rect(px, sz, p1, b1, p1 + pw, sz, c_sky);
+    icon_fill_rect(px, sz, p2, b1, p2 + pw, sz, c_sky);
+    icon_fill_rect(px, sz, 0, p1, b0, p1 + pw, c_sky);
+    icon_fill_rect(px, sz, 0, p2, b0, p2 + pw, c_sky);
+    icon_fill_rect(px, sz, b1, p1, sz, p1 + pw, c_sky);
+    icon_fill_rect(px, sz, b1, p2, sz, p2 + pw, c_sky);
+
+    /* Cobalt chip frame + dark slate core */
+    icon_fill_rect(px, sz, b0, b0, b1, b1, c_cobalt);
+    icon_fill_rect(px, sz, b0 + fw, b0 + fw, b1 - fw, b1 - fw, c_surf);
+
+    /* Telemetry pulse waveform */
+    float hw = s * 0.036f;
+    if (hw < 0.45f) hw = 0.45f;
+    icon_draw_seg(px, sz, s * 0.21f, s * 0.56f, s * 0.34f, s * 0.56f, hw, c_sky);
+    icon_draw_seg(px, sz, s * 0.34f, s * 0.56f, s * 0.44f, s * 0.29f, hw, c_white);
+    icon_draw_seg(px, sz, s * 0.44f, s * 0.29f, s * 0.56f, s * 0.74f, hw, c_white);
+    icon_draw_seg(px, sz, s * 0.56f, s * 0.74f, s * 0.67f, s * 0.44f, hw, c_sky);
+    icon_draw_seg(px, sz, s * 0.67f, s * 0.44f, s * 0.79f, s * 0.56f, hw, c_sky);
+
+    /* Top-right green health LED */
+    int ls = (int)lroundf(s * 0.125f);
+    if (ls < 2) ls = 2;
+    int lx = (int)lroundf(s * 0.66f);
+    int ly = (int)lroundf(s * 0.22f);
+    icon_fill_rect(px, sz, lx, ly, lx + ls, ly + ls, c_green);
+
+    HBITMAP hbm_mask = CreateBitmap(sz, sz, 1, 1, NULL);
+    ICONINFO ii;
+    ZeroMemory(&ii, sizeof(ii));
+    ii.fIcon = TRUE;
+    ii.hbmColor = hbm_col;
+    ii.hbmMask = hbm_mask;
+    HICON hi = CreateIconIndirect(&ii);
+    DeleteObject(hbm_col);
+    if (hbm_mask) DeleteObject(hbm_mask);
+    return hi;
+}
+
+static HICON g_app_icon_sm = NULL;
+static HICON g_app_icon_lg = NULL;
+static int   g_app_icon_applied = 0;
+
 int32_t hw_stress_win_configure_titlebar(uint64_t host, float titlebar_h, float win_w, float action_area_w) {
     HWND hwnd = (HWND)blood_win_hwnd_for_host(host);
     if (!hwnd) return -1;
+
+    if (!g_app_icon_applied) {
+        g_app_icon_applied = 1;
+        g_app_icon_sm = create_app_hicon(16);
+        g_app_icon_lg = create_app_hicon(48);
+        if (g_app_icon_sm) {
+            SendMessageW(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)g_app_icon_sm);
+            SetClassLongPtrW(hwnd, GCLP_HICONSM, (LONG_PTR)g_app_icon_sm);
+        }
+        if (g_app_icon_lg) {
+            SendMessageW(hwnd, WM_SETICON, ICON_BIG, (LPARAM)g_app_icon_lg);
+            SetClassLongPtrW(hwnd, GCLP_HICON, (LONG_PTR)g_app_icon_lg);
+        }
+    }
 
     /* Enforce 0-radius sharp outer window corners on Windows 11 */
     int corner = DWMWCP_DONOTROUND;
@@ -3357,4 +3481,57 @@ int32_t hw_stress_set_boost_mode(int32_t mode) {
     DWORD rc3 = g_pp.set_active(NULL, scheme);
     LocalFree(scheme);
     return (rc1 == ERROR_SUCCESS && rc2 == ERROR_SUCCESS && rc3 == ERROR_SUCCESS) ? 0 : -1;
+}
+
+/* =========================================================================
+ * Portable Runtime Directories (EXE dir, Documents\BloodStressSuite, %TEMP%)
+ * ========================================================================= */
+
+static void strip_trailing_slash(char *s) {
+    size_t n = strlen(s);
+    while (n > 3 && (s[n - 1] == '\\' || s[n - 1] == '/')) {
+        s[--n] = '\0';
+    }
+}
+
+uint64_t hw_stress_get_runtime_paths(uint8_t *buf, size_t cap) {
+    char exe_dir[MAX_PATH] = ".";
+    DWORD elen = GetModuleFileNameA(NULL, exe_dir, MAX_PATH);
+    if (elen > 0 && elen < MAX_PATH) {
+        char *slash = strrchr(exe_dir, '\\');
+        if (slash) *slash = '\0';
+        strip_trailing_slash(exe_dir);
+    }
+
+    char temp_dir[MAX_PATH] = ".";
+    DWORD tlen = GetTempPathA(MAX_PATH, temp_dir);
+    if (tlen > 0 && tlen < MAX_PATH) {
+        strip_trailing_slash(temp_dir);
+    } else {
+        snprintf(temp_dir, sizeof(temp_dir), "%s", exe_dir);
+    }
+
+    char report_dir[MAX_PATH] = "";
+    char user_prof[MAX_PATH] = "";
+    DWORD ulen = GetEnvironmentVariableA("USERPROFILE", user_prof, MAX_PATH);
+    if (ulen > 0 && ulen < MAX_PATH - 40) {
+        strip_trailing_slash(user_prof);
+        char docs_dir[MAX_PATH];
+        snprintf(docs_dir, sizeof(docs_dir), "%s\\Documents", user_prof);
+        DWORD attr = GetFileAttributesA(docs_dir);
+        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) {
+            char suite_dir[MAX_PATH];
+            snprintf(suite_dir, sizeof(suite_dir), "%s\\BloodStressSuite", docs_dir);
+            if (CreateDirectoryA(suite_dir, NULL) || GetLastError() == ERROR_ALREADY_EXISTS) {
+                snprintf(report_dir, sizeof(report_dir), "%s", suite_dir);
+            }
+        }
+    }
+    if (report_dir[0] == '\0') {
+        snprintf(report_dir, sizeof(report_dir), "%s", temp_dir);
+    }
+
+    char tmp[1024];
+    snprintf(tmp, sizeof(tmp), "exe_dir=%s\nreport_dir=%s\ntemp_dir=%s\n", exe_dir, report_dir, temp_dir);
+    return (uint64_t)append_str(buf, cap, 0, tmp);
 }

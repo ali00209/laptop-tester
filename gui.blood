@@ -147,6 +147,70 @@ priv fn draw_win_ctrl_btn(mut v: ui.View<Msg>, key: str, kind: WinCtrlKind, move
     }
 }
 
+pub fn draw_app_logo(mut v: ui.View<Msg>, key: str, size: f32) {
+    let box_st = v.style(ui.Style {
+        bg: .Some(p_bg())
+        radius: 0.0
+        opacity: 1.0
+    })
+    v.canvas_static_styled(key, ui.Size { w: size, h: size }, box_st) { mut c =>
+        let s = size
+        let pin_w = std.num.max<f32>(1.5, s * 0.10)
+        let pin_st = ui.canvas.StrokeStyle { width: pin_w, ink: p_accent_border() }
+        // 2 microchip pins on each of the 4 sides
+        let p1 = s * 0.34
+        let p2 = s * 0.66
+        let b0 = s * 0.12
+        let b1 = s * 0.88
+        c.line(ui.canvas.Pt.new(p1, 0.0), ui.canvas.Pt.new(p1, b0), pin_st)
+        c.line(ui.canvas.Pt.new(p2, 0.0), ui.canvas.Pt.new(p2, b0), pin_st)
+        c.line(ui.canvas.Pt.new(p1, b1), ui.canvas.Pt.new(p1, s), pin_st)
+        c.line(ui.canvas.Pt.new(p2, b1), ui.canvas.Pt.new(p2, s), pin_st)
+        c.line(ui.canvas.Pt.new(0.0, p1), ui.canvas.Pt.new(b0, p1), pin_st)
+        c.line(ui.canvas.Pt.new(0.0, p2), ui.canvas.Pt.new(b0, p2), pin_st)
+        c.line(ui.canvas.Pt.new(b1, p1), ui.canvas.Pt.new(s, p1), pin_st)
+        c.line(ui.canvas.Pt.new(b1, p2), ui.canvas.Pt.new(s, p2), pin_st)
+
+        // Solid dark core fill & crisp Cobalt chip frame
+        let fill_st = ui.canvas.StrokeStyle { width: (b1 - b0), ink: p_surface() }
+        c.line(ui.canvas.Pt.new(b0, s * 0.5), ui.canvas.Pt.new(b1, s * 0.5), fill_st)
+
+        let fw = std.num.max<f32>(1.6, s * 0.09)
+        let frame_st = ui.canvas.StrokeStyle { width: fw, ink: p_accent() }
+        c.line(ui.canvas.Pt.new(b0, b0), ui.canvas.Pt.new(b1, b0), frame_st)
+        c.line(ui.canvas.Pt.new(b1, b0), ui.canvas.Pt.new(b1, b1), frame_st)
+        c.line(ui.canvas.Pt.new(b1, b1), ui.canvas.Pt.new(b0, b1), frame_st)
+        c.line(ui.canvas.Pt.new(b0, b1), ui.canvas.Pt.new(b0, b0), frame_st)
+
+        // Diagnostic thermal/stress pulse waveform across chip core
+        let pw = std.num.max<f32>(1.6, s * 0.09)
+        let pulse_st = ui.canvas.StrokeStyle { width: pw, ink: p_sky() }
+        let peak_st = ui.canvas.StrokeStyle { width: pw, ink: p_white() }
+        let x0 = s * 0.20
+        let x1 = s * 0.34
+        let x2 = s * 0.44
+        let x3 = s * 0.56
+        let x4 = s * 0.67
+        let x5 = s * 0.80
+        let ym = s * 0.56
+        let yhi = s * 0.29
+        let ylo = s * 0.74
+        let ymd = s * 0.44
+        c.line(ui.canvas.Pt.new(x0, ym), ui.canvas.Pt.new(x1, ym), pulse_st)
+        c.line(ui.canvas.Pt.new(x1, ym), ui.canvas.Pt.new(x2, yhi), peak_st)
+        c.line(ui.canvas.Pt.new(x2, yhi), ui.canvas.Pt.new(x3, ylo), peak_st)
+        c.line(ui.canvas.Pt.new(x3, ylo), ui.canvas.Pt.new(x4, ymd), pulse_st)
+        c.line(ui.canvas.Pt.new(x4, ymd), ui.canvas.Pt.new(x5, ym), pulse_st)
+
+        // Top-right green health LED pixel
+        let led_s = std.num.max<f32>(2.4, s * 0.14)
+        let led_st = ui.canvas.StrokeStyle { width: led_s, ink: p_green() }
+        let lx = s * 0.72
+        let ly = s * 0.26
+        c.line(ui.canvas.Pt.new(lx - led_s * 0.5, ly), ui.canvas.Pt.new(lx + led_s * 0.5, ly), led_st)
+    }
+}
+
 priv fn draw_custom_titlebar(s: AppState, mut v: ui.View<Msg>) {
     let tb_st = v.style(ui.Style {
         bg: .Some(p_surface())
@@ -156,11 +220,9 @@ priv fn draw_custom_titlebar(s: AppState, mut v: ui.View<Msg>) {
     })
     v.row("custom_titlebar", ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, justify: .SpaceBetween, align: .Center, gap: 0.0, style: tb_st }) { mut v =>
         // Left side: draggable HTCAPTION area
-        let drag_st = v.style(ui.Style { pad: ui.Insets { top: 0.0, right: 8.0, bottom: 0.0, left: 12.0 }, radius: 0.0, opacity: 1.0 })
-        v.row("tb_drag", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 10.0, style: drag_st }) { mut v =>
-            let acc_st = v.style(ui.Style { bg: .Some(p_accent()), radius: 0.0, opacity: 1.0 })
-            v.rect("tb_acc", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fixed { pt: 20.0 }, style: acc_st })
-            v.system_symbol("tb_ic", "memorychip", 16.0, 14.0, 1u8, .Color { color: p_accent_border() })
+        let drag_st = v.style(ui.Style { pad: ui.Insets { top: 0.0, right: 8.0, bottom: 0.0, left: 10.0 }, radius: 0.0, opacity: 1.0 })
+        v.row("tb_drag", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 9.0, style: drag_st }) { mut v =>
+            draw_app_logo(mut v, "tb_logo", 22.0)
             let t_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
             v.text("tb_title", "Blood Hardware Stress & Diagnostic Suite", t_st)
             let sub_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(p_muted()), opacity: 1.0 })
@@ -1208,11 +1270,16 @@ priv fn draw_sidebar(s: AppState, mut v: ui.View<Msg>) {
         opacity: 1.0
     })
     v.col("sidebar", ui.Box { w: .Fixed { pt: 212.0 }, h: .Fill, gap: 10.0, justify: .SpaceBetween, style: sb_st }) { mut v =>
-        v.col("sb_top", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-            let brand_st = v.style(ui.Style { font: ui.Font.sized(14.5, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
-            let sub_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(p_muted()), opacity: 1.0 })
-            v.text("brand", "Blood Stress Suite", brand_st)
-            v.text("sub", "Native Hardware Diagnostics", sub_st)
+        v.col("sb_top", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            v.row("sb_brand_row", ui.Box { w: .Fill, h: .Hug, gap: 9.0, align: .Center }) { mut v =>
+                draw_app_logo(mut v, "sb_logo", 30.0)
+                v.col("sb_btxt", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                    let brand_st = v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
+                    let sub_st = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_REGULAR), color: .Some(p_muted()), opacity: 1.0 })
+                    v.text("brand", "Blood Stress Suite", brand_st)
+                    v.text("sub", "Hardware Diagnostics", sub_st)
+                }
+            }
             sharp_button(
                 mut v,
                 "sb_fs",

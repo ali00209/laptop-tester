@@ -44,6 +44,24 @@ extern service HwNative {
     fn win_query_state(host: u64) -> u32 = "hw_stress_win_query_state"
     fn get_boost_mode() -> i32 = "hw_stress_get_boost_mode"
     fn set_boost_mode(mode: i32) -> i32 = "hw_stress_set_boost_mode"
+    fn get_runtime_paths(mut buf: [u8]) -> u64 = "hw_stress_get_runtime_paths"
+}
+
+pub struct RuntimePaths {
+    pub exe_dir: str = "."
+    pub report_dir: str = "."
+    pub temp_dir: str = "."
+}
+
+pub fn query_runtime_paths() -> RuntimePaths needs { HwNative } {
+    let buf = Vec.filled<u8>(2048u64, 0u8)
+    let n = HwNative.get_runtime_paths(mut buf.items.slice_mut(0u64, 2048u64))
+    let m = parse_kv(bytes_to_str(buf, n))
+    RuntimePaths {
+        exe_dir: kv_str(m, "exe_dir", ".")
+        report_dir: kv_str(m, "report_dir", ".")
+        temp_dir: kv_str(m, "temp_dir", ".")
+    }
 }
 
 priv fn bytes_to_str(buf: Vec<u8>, len: u64) -> str {
@@ -225,6 +243,10 @@ priv fn parse_core_temp_index(label: str) -> i64 {
         label[6u64..label.len()]
     } else if label.starts_with("Core ") {
         label[5u64..label.len()]
+    } else if label.starts_with("P-core ") || label.starts_with("E-core ") {
+        label[7u64..label.len()]
+    } else if label.starts_with("CCD") && label.contains("Tdie") && label.len() >= 4u64 {
+        label[3u64..4u64]
     } else {
         return -1
     }
@@ -281,7 +303,7 @@ pub fn parse_telemetry_text(raw: str, t_sec: f64, phase: str) -> TelemetrySample
                             if cidx > max_core_seen { max_core_seen = cidx }
                         }
                     }
-                    if label == "CPU Package" || label == "CPU (Tctl/Tdie)" || (!sample.has_cpu_temp && label == "Core Max") {
+                    if label == "CPU Package" || label == "CPU (Tctl/Tdie)" || label == "CPU (Tdie)" || (!sample.has_cpu_temp && label == "Core Max") {
                         sample.cpu_temp = val
                         sample.has_cpu_temp = true
                         sample.cpu_temp_is_acpi = false
@@ -312,7 +334,7 @@ pub fn parse_telemetry_text(raw: str, t_sec: f64, phase: str) -> TelemetrySample
                     if val > sample.max_core_vid_v && val < 2.5 {
                         sample.max_core_vid_v = val
                     }
-                } else if stype == 6u64 && label.starts_with("Core ") && label.contains("Clock") && !label.contains("Effective") {
+                } else if stype == 6u64 && (label.starts_with("Core ") || label.starts_with("P-core ") || label.starts_with("E-core ")) && label.contains("Clock") && !label.contains("Effective") {
                     if val > sample.max_core_clock_mhz {
                         sample.max_core_clock_mhz = val
                     }

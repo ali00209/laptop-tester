@@ -90,7 +90,7 @@ pub fn main() -> u8 {
                         refresh_oem_match(mut s)
                     }
                     Msg.ReloadOemCatalog => {
-                        let (cat, src) = load_oem_catalog()
+                        let (cat, src) = load_oem_catalog(s.exe_dir)
                         s.oem_catalog = move cat
                         s.oem_catalog_source = src
                         refresh_oem_match(mut s)
