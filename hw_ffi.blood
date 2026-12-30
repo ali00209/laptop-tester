@@ -42,6 +42,8 @@ extern service HwNative {
     fn win_minimize(host: u64) -> () = "hw_stress_win_minimize"
     fn win_max_restore(host: u64) -> () = "hw_stress_win_max_restore"
     fn win_query_state(host: u64) -> u32 = "hw_stress_win_query_state"
+    fn get_boost_mode() -> i32 = "hw_stress_get_boost_mode"
+    fn set_boost_mode(mode: i32) -> i32 = "hw_stress_set_boost_mode"
 }
 
 priv fn bytes_to_str(buf: Vec<u8>, len: u64) -> str {
@@ -218,8 +220,36 @@ pub fn poll_telemetry_sample(t_sec: f64, phase: str) -> TelemetrySample needs { 
     parse_telemetry_text(raw, t_sec, phase)
 }
 
+priv fn parse_core_temp_index(label: str) -> i64 {
+    let rest = if label.starts_with("Core #") {
+        label[6u64..label.len()]
+    } else if label.starts_with("Core ") {
+        label[5u64..label.len()]
+    } else {
+        return -1
+    }
+    if rest.is_empty() || rest.len() > 2u64 { return -1 }
+    for i in 0..rest.len() {
+        let ch = rest.byte(i)
+        if ch < '0' || ch > '9' { return -1 }
+    }
+    let idx = std.num.parse_i64(rest) ?? -1
+    if idx >= 0 && idx < 64 { idx } else { -1 }
+}
+
+pub fn query_cpu_boost_mode() -> i32 needs { HwNative } {
+    HwNative.get_boost_mode()
+}
+
+pub fn apply_cpu_boost_mode(mode: i32) -> bool needs { HwNative } {
+    HwNative.set_boost_mode(mode) == 0
+}
+
 pub fn parse_telemetry_text(raw: str, t_sec: f64, phase: str) -> TelemetrySample {
     let sample = TelemetrySample { t_sec, phase: phase.clone() }
+    let core_seen = Vec.filled<u8>(64u64, 0u8)
+    let core_vals = Vec.filled<f64>(64u64, 0.0)
+    let max_core_seen: i64 = -1
     for line in raw.lines() {
         let trimmed = line.trim()
         if trimmed.is_empty() { continue }
@@ -242,6 +272,15 @@ pub fn parse_telemetry_text(raw: str, t_sec: f64, phase: str) -> TelemetrySample
 
             if stype == 1u64 {
                 if !label.contains("Distance to TjMAX") {
+                    let cidx = parse_core_temp_index(label)
+                    if cidx >= 0 {
+                        let cu = cidx.to_u64()
+                        if core_seen[cu] == 0u8 && val > 5.0 && val < 130.0 {
+                            core_seen[cu] = 1u8
+                            core_vals[cu] = val
+                            if cidx > max_core_seen { max_core_seen = cidx }
+                        }
+                    }
                     if label == "CPU Package" || label == "CPU (Tctl/Tdie)" || (!sample.has_cpu_temp && label == "Core Max") {
                         sample.cpu_temp = val
                         sample.has_cpu_temp = true
@@ -269,8 +308,19 @@ pub fn parse_telemetry_text(raw: str, t_sec: f64, phase: str) -> TelemetrySample
                     sample.fan_unit = if unit.is_empty() { "RPM" } else { unit.clone() }
                 }
             } else {
+                if stype == 2u64 && (label.contains("VID") || label == "Vcore") {
+                    if val > sample.max_core_vid_v && val < 2.5 {
+                        sample.max_core_vid_v = val
+                    }
+                } else if stype == 6u64 && label.starts_with("Core ") && label.contains("Clock") && !label.contains("Effective") {
+                    if val > sample.max_core_clock_mhz {
+                        sample.max_core_clock_mhz = val
+                    }
+                }
                 if label == "Total CPU Usage" {
                     sample.cpu_usage = val
+                } else if label == "Max CPU/Thread Usage" {
+                    sample.max_thread_usage = val
                 } else if label == "CPU Effective Clock" || (sample.cpu_clock_mhz == 0.0 && label == "Core 0 Clock") {
                     sample.cpu_clock_mhz = val
                 } else if label == "CPU Package Power" {
@@ -303,6 +353,33 @@ pub fn parse_telemetry_text(raw: str, t_sec: f64, phase: str) -> TelemetrySample
                 value_min: vmin
                 value_max: vmax
             })
+        }
+    }
+    if max_core_seen >= 0 {
+        let min_c = 999.0
+        let max_c = -999.0
+        let hot_idx: i64 = -1
+        for i in 0..(max_core_seen + 1).to_u64() {
+            if core_seen[i] != 0u8 {
+                let cv = core_vals[i]
+                sample.core_temps.push(cv)
+                if cv < min_c { min_c = cv }
+                if cv > max_c {
+                    max_c = cv
+                    hot_idx = i.to_i64()
+                }
+            }
+        }
+        if sample.core_temps.len() >= 2u64 {
+            sample.core_min_c = min_c
+            sample.core_max_c = max_c
+            sample.core_spread_c = max_c - min_c
+            sample.hottest_core_idx = hot_idx
+        } else if sample.core_temps.len() == 1u64 {
+            sample.core_min_c = min_c
+            sample.core_max_c = max_c
+            sample.core_spread_c = 0.0
+            sample.hottest_core_idx = hot_idx
         }
     }
     sample

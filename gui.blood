@@ -346,6 +346,163 @@ priv fn draw_dashboard_tab(s: AppState, mut v: ui.View<Msg>) {
             paint_fan_chart(mut c, s.fan_rpms.view_of())
         }
     }
+
+    draw_thermal_diag_card(s, mut v)
+}
+
+priv fn draw_thermal_diag_card(s: AppState, mut v: ui.View<Msg>) {
+    let tv = analyze_thermal_spikes(s.thermal_diag, s.latest, s.cpu_boost_mode)
+    let (bar_col, v_tone, v_icon) = match tv.overall {
+        VerdictGrade.Pass => (p_green(), SharpTone.Ok, "checkmark.circle.fill")
+        VerdictGrade.Warn => (p_amber(), SharpTone.Warn, "exclamationmark.triangle.fill")
+        VerdictGrade.Fail => (p_red(), SharpTone.Danger, "xmark.circle.fill")
+        VerdictGrade.Pending => (p_sky(), SharpTone.Info, "info.circle")
+    }
+    let outer_st = v.style(ui.Style {
+        bg: .Some(p_surface())
+        border: .Some(bar_col)
+        border_w: 1.0
+        radius: 0.0
+        pad: ui.Insets.all(0.0)
+        opacity: 1.0
+    })
+    v.col("td_card", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: outer_st }) { mut v =>
+        let bar_st = v.style(ui.Style { bg: .Some(bar_col), radius: 0.0, opacity: 1.0 })
+        v.rect("td_bar", ui.Box { w: .Fill, h: .Fixed { pt: 3.0 }, style: bar_st })
+        let pad_st = v.style(ui.Style { pad: ui.Insets.xy(16.0, 12.0), radius: 0.0, opacity: 1.0 })
+        v.col("td_body", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: pad_st }) { mut v =>
+            v.row("td_hdr", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+                v.row("td_hl", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                    v.system_symbol("td_ic", v_icon, 18.0, 16.0, 1u8, .Color { color: bar_col })
+                    v.col("td_ht", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                        let hl_st = v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
+                        let sm_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(p_muted()), opacity: 1.0 })
+                        v.text("hl", "CPU Thermal Spike & Core-to-Core Spread Diagnosis — ${tv.headline}", hl_st)
+                        v.text("sm", tv.summary, sm_st)
+                    }
+                }
+                v.row("td_hr", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    sharp_badge(mut v, "td_ov", "VERDICT: ${verdict_grade_label(tv.overall)}", v_tone)
+                    sharp_button(mut v, "td_rst", "Reset", SharpBtnSpec { kind: .Secondary, state: .Enabled, size: .Sm, icon: "arrow.clockwise" }, Msg.ResetThermalDiag)
+                }
+            }
+
+            // Windows Processor Boost Mode live switcher (non-destructive) + Peak Clock/VID badges
+            let boost_st = v.style(ui.Style {
+                bg: .Some(p_surface2())
+                border: .Some(p_border())
+                border_w: 1.0
+                radius: 0.0
+                pad: ui.Insets.xy(10.0, 7.0)
+                opacity: 1.0
+            })
+            v.row("td_boost_row", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 10.0, style: boost_st }) { mut v =>
+                v.row("tb_l", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    let bl_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), color: .Some(p_muted()), opacity: 1.0 })
+                    v.text("bl", "WINDOWS CPU BOOST MODE:", bl_st)
+                    let bm = s.cpu_boost_mode
+                    sharp_button(mut v, "bm_off", "Disabled (Base)", SharpBtnSpec { kind: .Secondary, state: if bm == 0 { .Selected } else { .Enabled }, size: .Sm, icon: "minus" }, Msg.SetCpuBoostMode { mode: 0 })
+                    sharp_button(mut v, "bm_eff", "Efficient Aggressive", SharpBtnSpec { kind: .Secondary, state: if bm == 4 { .Selected } else { .Enabled }, size: .Sm, icon: "bolt" }, Msg.SetCpuBoostMode { mode: 4 })
+                    sharp_button(mut v, "bm_agg", "Aggressive", SharpBtnSpec { kind: .Secondary, state: if bm == 2 { .Selected } else { .Enabled }, size: .Sm, icon: "bolt.fill" }, Msg.SetCpuBoostMode { mode: 2 })
+                }
+                v.row("tb_r", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    let clk_v = if s.latest.max_core_clock_mhz > 0.0 { s.latest.max_core_clock_mhz } else { s.latest.cpu_clock_mhz }
+                    if clk_v > 0.0 {
+                        sharp_badge(mut v, "b_clk", "CLOCK: ${fmt_f64_0(clk_v)} MHz", .Info)
+                    }
+                    if s.latest.max_core_vid_v > 0.1 {
+                        let v_tone2: SharpTone = if s.latest.max_core_vid_v >= 1.25 { .Warn } else { .Neutral }
+                        sharp_badge(mut v, "b_vid", "VID: ${fmt_f64_2(s.latest.max_core_vid_v)} V", v_tone2)
+                    }
+                    if s.latest.max_thread_usage > 0.0 {
+                        sharp_badge(mut v, "b_thr", "MAX THREAD: ${fmt_f64_0(s.latest.max_thread_usage)}%", .Neutral)
+                    }
+                }
+            }
+
+            // Live Per-Core DTS Temperature Strip
+            if s.latest.core_temps.len() >= 2u64 {
+                let n_cores = std.num.min<u64>(s.latest.core_temps.len(), 12u64)
+                let core_box_st = v.style(ui.Style {
+                    bg: .Some(p_surface2())
+                    border: .Some(p_border())
+                    border_w: 1.0
+                    radius: 0.0
+                    pad: ui.Insets.xy(10.0, 8.0)
+                    opacity: 1.0
+                })
+                v.col("td_cores_box", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: core_box_st }) { mut v =>
+                    v.row("tc_h", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                        let ch_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), color: .Some(p_muted()), opacity: 1.0 })
+                        v.text("l", "LIVE PER-CORE DTS TEMPERATURES (${s.latest.core_temps.len()} CORES)", ch_st)
+                        let sp_tone: SharpTone = if s.latest.core_spread_c >= 14.0 { .Danger } else if s.latest.core_spread_c >= 9.0 { .Warn } else { .Ok }
+                        sharp_badge(mut v, "sp_b", "LIVE SPREAD: ${fmt_f64_1(s.latest.core_spread_c)} C  |  MAX: ${fmt_f64_1(s.thermal_diag.max_core_spread_c)} C", sp_tone)
+                    }
+                    v.row("tc_row", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                        for i in 0..n_cores {
+                            let ct = s.latest.core_temps[i]
+                            let is_hot = s.latest.hottest_core_idx == i.to_i64()
+                            let ccol = if ct >= 90.0 { p_red() } else if ct >= 75.0 { p_amber() } else { p_green() }
+                            let cell_st = v.style(ui.Style {
+                                bg: .Some(p_surface())
+                                border: .Some(if is_hot { ccol } else { p_border() })
+                                border_w: if is_hot { 2.0 } else { 1.0 }
+                                radius: 0.0
+                                pad: ui.Insets.xy(8.0, 6.0)
+                                opacity: 1.0
+                            })
+                            v.col_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 3.0, style: cell_st }) { mut v =>
+                                let cl_st = v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_SEMIBOLD), color: .Some(p_muted()), opacity: 1.0 })
+                                let cv_st = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_MONO), color: .Some(ccol), opacity: 1.0 })
+                                v.text("n", "CORE $i", cl_st)
+                                v.text("t", "${fmt_f64_0(ct)} C", cv_st)
+                                let frac = std.num.clamp<f64>((ct - 25.0) / 75.0, 0.0, 1.0).to_f32()
+                                sharp_progress_bar(mut v, "pb", frac, ccol)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4-Check Thermal Diagnosis Table
+            let tcols: [ui.GridTrack; 4] = [
+                .Fixed { pt: 82.0 },
+                .Fixed { pt: 185.0 },
+                .Fixed { pt: 190.0 },
+                .Fr { n: 1.0 },
+            ]
+            let th_st = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD), color: .Some(p_muted()), opacity: 1.0 })
+            let hdr_row_st = v.style(ui.Style { bg: .Some(p_surface2()), border: .Some(p_border()), border_w: 1.0, radius: 0.0, pad: ui.Insets.xy(10.0, 5.0), opacity: 1.0 })
+            v.grid("td_thead", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: hdr_row_st }, tcols) { mut v =>
+                v.text("c0", "STATUS", th_st)
+                v.text("c1", "THERMAL CHECK", th_st)
+                v.text("c2", "MEASURED", th_st)
+                v.text("c3", "DIAGNOSIS", th_st)
+            }
+            let name_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(p_text()), opacity: 1.0 })
+            let rd_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MONO), color: .Some(p_sky()), opacity: 1.0 })
+            let det_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(p_muted()), opacity: 1.0 })
+            for i in 0..tv.checks.len() {
+                let ck = tv.checks[i]
+                let row_bg = if (i % 2u64) == 1u64 { p_row_alt() } else { p_surface() }
+                let r_st = v.style(ui.Style { bg: .Some(row_bg), pad: ui.Insets.xy(10.0, 6.0), radius: 0.0, opacity: 1.0 })
+                let ctone: SharpTone = match ck.grade {
+                    VerdictGrade.Pass => .Ok
+                    VerdictGrade.Warn => .Warn
+                    VerdictGrade.Fail => .Danger
+                    VerdictGrade.Pending => .Neutral
+                }
+                v.col_ix(i, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    v.grid("tr", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: r_st }, tcols) { mut v =>
+                        sharp_badge(mut v, "st", verdict_grade_label(ck.grade), ctone)
+                        v.text("nm", ck.name, name_st)
+                        v.text("rd", ck.reading, rd_st)
+                        v.text("dt", ck.detail, det_st)
+                    }
+                }
+            }
+        }
+    }
 }
 
 priv fn draw_benchmarks_tab(s: AppState, mut v: ui.View<Msg>) {

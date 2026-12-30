@@ -95,9 +95,11 @@ test "json_escape and html report generation" {
     assert hp == 1u64
     assert hd == 1u64
     assert hu == 5u64
-    let html = build_html_report(specs, bat, phases.view_of(), samples.view_of(), bt, OemMatchResult {}, diag, .Full)
+    let td_rep = ThermalSpikeDiag {}
+    let html = build_html_report(specs, bat, phases.view_of(), samples.view_of(), bt, OemMatchResult {}, diag, td_rep, TelemetrySample {}, 4, .Full)
     assert html.contains("<!DOCTYPE html>")
     assert html.contains("\"ReportScope\":\"full\"")
+    assert html.contains("ThermalDiag")
     assert html.contains("TEST-BOX")
     assert html.contains("820.5")
     assert html.contains("BatteryTest")
@@ -106,17 +108,47 @@ test "json_escape and html report generation" {
     assert html.contains("2026-12-28 22:30:00")
     assert html.contains("</html>")
 
-    let html_bench = build_html_report(specs, bat, phases.view_of(), samples.view_of(), bt, OemMatchResult {}, diag, .Benchmarks)
+    let html_bench = build_html_report(specs, bat, phases.view_of(), samples.view_of(), bt, OemMatchResult {}, diag, td_rep, TelemetrySample {}, 4, .Benchmarks)
     assert html_bench.contains("\"ReportScope\":\"benchmarks\"")
     assert html_bench.contains("Blood Benchmarks & Thermal Stress Report")
 
-    let html_hw = build_html_report(specs, bat, phases.view_of(), samples.view_of(), bt, OemMatchResult {}, diag, .Hardware)
+    let html_hw = build_html_report(specs, bat, phases.view_of(), samples.view_of(), bt, OemMatchResult {}, diag, td_rep, TelemetrySample {}, 4, .Hardware)
     assert html_hw.contains("\"ReportScope\":\"hardware\"")
     assert html_hw.contains("Blood Hardware Diagnostic Tests Report")
 
-    let html_bat = build_html_report(specs, bat, phases.view_of(), samples.view_of(), bt, OemMatchResult {}, diag, .Battery)
+    let html_bat = build_html_report(specs, bat, phases.view_of(), samples.view_of(), bt, OemMatchResult {}, diag, td_rep, TelemetrySample {}, 4, .Battery)
     assert html_bat.contains("\"ReportScope\":\"battery\"")
     assert html_bat.contains("Blood Battery Charge & Discharge Report")
+}
+
+test "per-core temp parsing and thermal spike diagnosis" {
+    let raw = "META\t1\t13.1\t50.0\t7000\t80\t1\t14:11:57\nSENS\t1\tCPU DTS\tCPU Package\tC\t93.00\t46.00\t99.00\nSENS\t1\tCPU DTS\tCore 0\tC\t91.00\t45.00\t94.00\nSENS\t1\tCPU DTS\tCore 1\tC\t78.00\t44.00\t94.00\nSENS\t1\tCPU DTS\tCore 2\tC\t93.00\t44.00\t99.00\nSENS\t2\tCPU\tCore 1 VID\tV\t1.271\t0.600\t1.370\nSENS\t6\tCPU\tCore 1 Clock\tMHz\t4388.00\t800.00\t4688.00\nSENS\t7\tCPU\tTotal CPU Usage\t%\t13.10\t5.00\t72.00\nSENS\t7\tCPU\tMax CPU/Thread Usage\t%\t32.30\t6.00\t90.00\nSENS\t3\tEC\tCPU Fan\tRPM\t3700.00\t0.00\t4800.00\nSENS\t5\tCPU\tCPU Package Power\tW\t9.50\t2.00\t55.00\n"
+    let smp = parse_telemetry_text(raw, 1.0, "Idle")
+    assert smp.core_temps.len() == 3u64
+    assert smp.core_spread_c == 15.0
+    assert smp.hottest_core_idx == 2
+    assert smp.max_core_clock_mhz == 4388.0
+    assert smp.max_core_vid_v > 1.27 && smp.max_core_vid_v < 1.28
+    assert smp.max_thread_usage == 32.3
+
+    let td = ThermalSpikeDiag {}
+    update_thermal_diag(mut td, TelemetrySample { has_cpu_temp: true, cpu_temp: 58.0, cpu_usage: 8.0, cpu_power_w: 8.5, has_fan: true, fan_rpm: 3700.0 })
+    update_thermal_diag(mut td, smp)
+    update_thermal_diag(mut td, TelemetrySample { has_cpu_temp: true, cpu_temp: 58.0, cpu_usage: 9.0, cpu_power_w: 9.0, has_fan: true, fan_rpm: 3700.0 })
+    assert td.max_core_spread_c == 15.0
+    assert td.low_load_spikes >= 1u64
+    assert td.max_jump_c == 35.0
+    let v_bad = analyze_thermal_spikes(td, smp, 2)
+    assert v_bad.overall is .Fail
+    assert v_bad.checks.len() == 4u64
+
+    let td_ok = ThermalSpikeDiag {}
+    let cool = TelemetrySample { has_cpu_temp: true, cpu_temp: 44.0, cpu_usage: 6.0, cpu_power_w: 5.0, has_fan: true, fan_rpm: 0.0, core_temps: [43.0, 44.0, 45.0], core_min_c: 43.0, core_max_c: 45.0, core_spread_c: 2.0, hottest_core_idx: 2 }
+    update_thermal_diag(mut td_ok, cool)
+    update_thermal_diag(mut td_ok, cool)
+    update_thermal_diag(mut td_ok, cool)
+    let v_ok = analyze_thermal_spikes(td_ok, cool, 4)
+    assert v_ok.overall is .Pass
 }
 
 test "battery live parsing, elapsed formatting, and runtime estimators" {

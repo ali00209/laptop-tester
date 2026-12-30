@@ -237,6 +237,14 @@ pub struct TelemetrySample {
     pub throttled: bool = false
     pub power_limited: bool = false
     pub bat_pct: i64 = -1
+    pub core_temps: Vec<f64> = []
+    pub core_min_c: f64 = 0.0
+    pub core_max_c: f64 = 0.0
+    pub core_spread_c: f64 = 0.0
+    pub hottest_core_idx: i64 = -1
+    pub max_core_clock_mhz: f64 = 0.0
+    pub max_core_vid_v: f64 = 0.0
+    pub max_thread_usage: f64 = 0.0
     pub sensors: Vec<SensorReading> = []
 }
 
@@ -1192,4 +1200,224 @@ pub fn sensor_matches_filter(sensor_type: u64, filter: SensorFilter) -> bool {
         SensorFilter.PowerClock => sensor_type == 5u64 || sensor_type == 6u64 || sensor_type == 2u64 || sensor_type == 4u64
         SensorFilter.Usage => sensor_type == 7u64 || sensor_type == 8u64
     }
+}
+
+pub struct ThermalSpikeDiag {
+    pub samples_seen: u64 = 0u64
+    pub prev_cpu_temp: f64 = 0.0
+    pub has_prev_temp: bool = false
+    pub max_core_spread_c: f64 = 0.0
+    pub hottest_core_seen: i64 = -1
+    pub max_jump_c: f64 = 0.0
+    pub low_load_spikes: u64 = 0u64
+    pub low_load_peak_temp: f64 = 0.0
+    pub low_load_peak_mhz: f64 = 0.0
+    pub low_load_peak_vid: f64 = 0.0
+    pub idle_samples: u64 = 0u64
+    pub idle_temp_sum: f64 = 0.0
+    pub idle_fan_sum: f64 = 0.0
+    pub peak_vid_v: f64 = 0.0
+    pub peak_clock_mhz: f64 = 0.0
+    pub throttle_events: u64 = 0u64
+}
+
+pub struct ThermalSpikeVerdict {
+    pub overall: VerdictGrade = .Pending
+    pub headline: str = ""
+    pub summary: str = ""
+    pub checks: Vec<VerdictCheck> = []
+}
+
+pub fn boost_mode_label(mode: i32) -> str {
+    match mode {
+        0 => "Disabled (Base Clock)"
+        1 => "Enabled"
+        2 => "Aggressive"
+        3 => "Efficient Enabled"
+        4 => "Efficient Aggressive"
+        5 => "Aggressive At Guaranteed"
+        6 => "Efficient Aggressive At Guaranteed"
+        _ => "Unknown"
+    }
+}
+
+pub fn update_thermal_diag(mut td: ThermalSpikeDiag, s: TelemetrySample) {
+    if !s.has_cpu_temp || s.cpu_temp_is_acpi { return }
+    td.samples_seen += 1u64
+    let jump = if td.has_prev_temp { s.cpu_temp - td.prev_cpu_temp } else { 0.0 }
+    if jump > td.max_jump_c { td.max_jump_c = jump }
+    td.prev_cpu_temp = s.cpu_temp
+    td.has_prev_temp = true
+
+    if s.core_temps.len() >= 2u64 && s.core_spread_c > td.max_core_spread_c {
+        td.max_core_spread_c = s.core_spread_c
+        td.hottest_core_seen = s.hottest_core_idx
+    }
+    if s.max_core_vid_v > td.peak_vid_v { td.peak_vid_v = s.max_core_vid_v }
+    let eff_clk = if s.max_core_clock_mhz > 0.0 { s.max_core_clock_mhz } else { s.cpu_clock_mhz }
+    if eff_clk > td.peak_clock_mhz { td.peak_clock_mhz = eff_clk }
+    if s.throttled { td.throttle_events += 1u64 }
+
+    // Low-load thermal spike detector (CPU usage <= 30%, yet temp >= 80 C or sudden jump >= +12 C)
+    if s.cpu_usage <= 30.0 {
+        if s.cpu_temp > td.low_load_peak_temp {
+            td.low_load_peak_temp = s.cpu_temp
+            td.low_load_peak_mhz = eff_clk
+            td.low_load_peak_vid = s.max_core_vid_v
+        }
+        if s.cpu_temp >= 80.0 || jump >= 12.0 {
+            td.low_load_spikes += 1u64
+        }
+    }
+
+    // Idle baseline tracker (CPU <= 15% and Package Power <= 12 W)
+    if s.cpu_usage <= 15.0 && (s.cpu_power_w <= 12.0 || s.cpu_power_w == 0.0) {
+        td.idle_samples += 1u64
+        td.idle_temp_sum += s.cpu_temp
+        if s.has_fan { td.idle_fan_sum += s.fan_rpm }
+    }
+}
+
+pub fn analyze_thermal_spikes(td: ThermalSpikeDiag, latest: TelemetrySample, boost_mode: i32) -> ThermalSpikeVerdict {
+    let checks: Vec<VerdictCheck> = []
+
+    // 1. Core-to-Core Temperature Spread (Paste / Heatsink Contact)
+    if latest.core_temps.len() >= 2u64 || td.max_core_spread_c > 0.0 {
+        let sp = td.max_core_spread_c
+        let cur_sp = latest.core_spread_c
+        let hot_lbl = if td.hottest_core_seen >= 0 { "Core ${td.hottest_core_seen}" } else { "Hotspot" }
+        let (g, det) = if sp >= 14.0 {
+            (VerdictGrade.Fail, "Severe ${fmt_f64_1(sp)} C spread ($hot_lbl hottest) — strong sign of dried/pumped-out thermal paste or uneven heatsink mount.")
+        } else if sp >= 9.0 {
+            (VerdictGrade.Warn, "Elevated ${fmt_f64_1(sp)} C core delta ($hot_lbl hottest) — monitor paste condition or single-core hotspots.")
+        } else {
+            (VerdictGrade.Pass, "Cores stay within ${fmt_f64_1(sp)} C of each other — even die-to-heatsink contact.")
+        }
+        checks.push(VerdictCheck {
+            name: "Core Spread (Paste/Mount)"
+            grade: g
+            reading: "Max ${fmt_f64_1(sp)} C (Live ${fmt_f64_1(cur_sp)} C)"
+            detail: det
+        })
+    } else {
+        checks.push(VerdictCheck {
+            name: "Core Spread (Paste/Mount)"
+            grade: .Pending
+            reading: "Needs HWiNFO64 SM2"
+            detail: "Connect HWiNFO64 Shared Memory to measure per-core DTS spread."
+        })
+    }
+
+    // 2. Low-Load Thermal Spikes (Turbo Voltage / Single-Thread Bursts)
+    if td.samples_seen < 3u64 {
+        checks.push(VerdictCheck {
+            name: "Low-Load Turbo Spikes"
+            grade: .Pending
+            reading: "${td.samples_seen} samples"
+            detail: "Monitoring for instant temperature spikes while CPU usage <= 30%."
+        })
+    } else {
+        let vid_str = if td.low_load_peak_vid > 0.1 { " @ ${fmt_f64_2(td.low_load_peak_vid)} V" } else { "" }
+        let clk_str = if td.low_load_peak_mhz > 100.0 { " / ${fmt_f64_0(td.low_load_peak_mhz)} MHz" } else { "" }
+        let rd = if td.low_load_peak_temp > 0.0 {
+            "${td.low_load_spikes} spikes (Peak ${fmt_f64_1(td.low_load_peak_temp)} C)"
+        } else {
+            "0 spikes (Max jump +${fmt_f64_1(td.max_jump_c)} C)"
+        }
+        let (g, det) = if td.low_load_spikes > 0u64 && td.low_load_peak_temp >= 88.0 {
+            (VerdictGrade.Fail, "Instant spikes to ${fmt_f64_1(td.low_load_peak_temp)} C${clk_str}${vid_str} under <=30% CPU load. Try Efficient Aggressive / Disabled Boost + repaste.")
+        } else if td.low_load_spikes > 0u64 || td.low_load_peak_temp >= 78.0 {
+            (VerdictGrade.Warn, "Moderate low-load spikes (${fmt_f64_1(td.low_load_peak_temp)} C${clk_str}${vid_str}). Boost mode: ${boost_mode_label(boost_mode)}.")
+        } else {
+            (VerdictGrade.Pass, "Low-load temps stayed controlled (peak ${fmt_f64_1(td.low_load_peak_temp)} C, max jump +${fmt_f64_1(td.max_jump_c)} C).")
+        }
+        checks.push(VerdictCheck {
+            name: "Low-Load Turbo Spikes"
+            grade: g
+            reading: rd
+            detail: det
+        })
+    }
+
+    // 3. Idle Baseline vs Cooling Fan
+    if td.idle_samples == 0u64 {
+        checks.push(VerdictCheck {
+            name: "Idle Cooling Efficiency"
+            grade: .Pending
+            reading: "No idle samples yet"
+            detail: "Waiting for low-load idle period (CPU <= 15%, Power <= 12 W)."
+        })
+    } else {
+        let avg_t = td.idle_temp_sum / td.idle_samples.to_f64()
+        let avg_f = td.idle_fan_sum / td.idle_samples.to_f64()
+        let fan_s = if avg_f > 50.0 { " @ ${fmt_f64_0(avg_f)} RPM" } else { "" }
+        let (g, det) = if avg_t >= 62.0 || (avg_t >= 55.0 && avg_f >= 3000.0) {
+            (VerdictGrade.Fail, "Hot idle (${fmt_f64_1(avg_t)} C${fan_s}) indicates clogged fins, aged paste, or continuous background wakeups.")
+        } else if avg_t >= 50.0 || (avg_t >= 46.0 && avg_f >= 2500.0) {
+            (VerdictGrade.Warn, "Warm idle baseline (${fmt_f64_1(avg_t)} C${fan_s}) — check dust buildup and background apps.")
+        } else {
+            (VerdictGrade.Pass, "Cool idle baseline (${fmt_f64_1(avg_t)} C${fan_s}).")
+        }
+        checks.push(VerdictCheck {
+            name: "Idle Cooling Efficiency"
+            grade: g
+            reading: "Avg ${fmt_f64_1(avg_t)} C${fan_s}"
+            detail: det
+        })
+    }
+
+    // 4. Thermal Throttling (PROCHOT)
+    if td.samples_seen < 3u64 {
+        checks.push(VerdictCheck {
+            name: "Thermal Throttling"
+            grade: .Pending
+            reading: "Monitoring..."
+            detail: "Watching Intel DTS PROCHOT / thermal throttle flags."
+        })
+    } else {
+        let (g, det) = if td.throttle_events > 0u64 {
+            (VerdictGrade.Fail, "CPU hit TjMAX thermal throttling (${td.throttle_events} samples) — cooling cannot keep up with peak boost power.")
+        } else {
+            (VerdictGrade.Pass, "Zero thermal throttling events observed during this session.")
+        }
+        checks.push(VerdictCheck {
+            name: "Thermal Throttling"
+            grade: g
+            reading: "${td.throttle_events} events"
+            detail: det
+        })
+    }
+
+    let any_fail = false
+    let any_warn = false
+    let pass_n: u64 = 0u64
+    for i in 0..checks.len() {
+        match checks[i].grade {
+            VerdictGrade.Fail => any_fail = true
+            VerdictGrade.Warn => any_warn = true
+            VerdictGrade.Pass => pass_n += 1u64
+            VerdictGrade.Pending => ()
+        }
+    }
+    let overall: VerdictGrade = if any_fail { .Fail } else if any_warn { .Warn } else if pass_n >= 2u64 { .Pass } else { .Pending }
+    let (headline, summary) = match overall {
+        VerdictGrade.Fail => (
+            "THERMAL SPIKE / PASTE ISSUE DETECTED",
+            "High core-to-core spread, low-load Turbo spikes, hot idle under fan load, or thermal throttling detected. Inspect checks below or test a lower Boost Mode.",
+        )
+        VerdictGrade.Warn => (
+            "ELEVATED THERMAL SPIKES OR WARM BASELINE",
+            "CPU temps spike or idle warmer than ideal. Test Efficient Aggressive / Disabled Boost Mode and monitor core spread.",
+        )
+        VerdictGrade.Pass => (
+            "THERMAL BEHAVIOR HEALTHY",
+            "Low core-to-core spread, controlled low-load temperatures, and zero thermal throttling.",
+        )
+        VerdictGrade.Pending => (
+            "COLLECTING THERMAL SPIKE TELEMETRY...",
+            "Keep HWiNFO64 SM2 active for live per-core DTS spread, peak VID/clock, and low-load spike detection.",
+        )
+    }
+
+    ThermalSpikeVerdict { overall, headline, summary, checks }
 }

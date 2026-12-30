@@ -250,6 +250,16 @@ pub fn main() -> u8 {
                         }
                     }
                     Msg.DismissHwinfoWarn => s.hwinfo_warn_dismissed = true
+                    Msg.SetCpuBoostMode { mode } => {
+                        let ok = apply_cpu_boost_mode(mode)
+                        s.cpu_boost_mode = query_cpu_boost_mode()
+                        s.status_line = if ok {
+                            "Windows CPU Boost Mode switched to ${boost_mode_label(s.cpu_boost_mode)}."
+                        } else {
+                            "Unable to change Windows CPU Boost Mode."
+                        }
+                    }
+                    Msg.ResetThermalDiag => s.thermal_diag = ThermalSpikeDiag {}
                     Msg.ExportReport { scope } => export_and_open_report(mut s, scope)
                     Msg.OpenLastReport => {
                         if !s.last_report_path.is_empty() {

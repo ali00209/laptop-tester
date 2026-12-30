@@ -60,6 +60,8 @@ pub enum Msg {
     SpkNativeToggleMute
     RetryHwinfo
     DismissHwinfoWarn
+    SetCpuBoostMode { mode: i32 }
+    ResetThermalDiag
     ExportReport { scope: ReportScope }
     OpenLastReport
     ClearHistory
@@ -138,6 +140,10 @@ pub struct AppState {
     pub hwinfo_launch: HwinfoLaunchInfo = HwinfoLaunchInfo {}
     pub hwinfo_warn_dismissed: bool = false
 
+    // Live Thermal Spike & Core-to-Core Spread Diagnosis + Windows CPU Boost Mode
+    pub thermal_diag: ThermalSpikeDiag = ThermalSpikeDiag {}
+    pub cpu_boost_mode: i32 = -1
+
     // Custom frameless window bar & state
     pub win_w: f32 = 1260.0
     pub win_h: f32 = 840.0
@@ -193,6 +199,7 @@ pub fn init_app_state() -> AppState needs { HwNative, std.sys.Fs } {
     let diag = init_diag_state()
     let (oem_catalog, oem_catalog_source) = load_oem_catalog()
     let oem_match = match_oem_battery(specs.model, battery, oem_catalog.view_of(), 0.0)
+    let cpu_boost_mode = query_cpu_boost_mode()
     let st = AppState {
         specs
         battery
@@ -200,6 +207,7 @@ pub fn init_app_state() -> AppState needs { HwNative, std.sys.Fs } {
         latest: sample
         diag
         hwinfo_launch
+        cpu_boost_mode
         oem_catalog
         oem_match
         oem_catalog_source
@@ -254,6 +262,7 @@ pub fn push_live_sample(mut st: AppState, record_for_report: bool) {
     if s.throttled {
         st.throttled_samples += 1u64
     }
+    update_thermal_diag(mut st.thermal_diag, s)
 
     push_capped(mut st.cpu_uses, s.cpu_usage, 240u64)
     push_capped(mut st.gpu_uses, s.gpu_usage, 240u64)
@@ -303,6 +312,13 @@ pub fn push_live_sample(mut st: AppState, record_for_report: bool) {
             throttled: s.throttled
             power_limited: s.power_limited
             bat_pct: s.bat_pct
+            core_min_c: s.core_min_c
+            core_max_c: s.core_max_c
+            core_spread_c: s.core_spread_c
+            hottest_core_idx: s.hottest_core_idx
+            max_core_clock_mhz: s.max_core_clock_mhz
+            max_core_vid_v: s.max_core_vid_v
+            max_thread_usage: s.max_thread_usage
             sensors: move cloned_sensors
         })
     }
@@ -326,6 +342,7 @@ pub fn reset_session_stats(mut st: AppState) {
     st.stat_cpu_pwr = StatSummary {}
     st.stat_cpu_use = StatSummary {}
     st.throttled_samples = 0u64
+    st.thermal_diag = ThermalSpikeDiag {}
     st.has_cpu_res = false
     st.has_mem_res = false
     st.has_disk_res = false
@@ -747,7 +764,7 @@ pub fn export_and_open_report(mut st: AppState, scope: ReportScope) needs { HwNa
     let ts = get_local_time_str(1u32)
     let prefix = report_scope_prefix(scope)
     let path = "${st.output_dir}\\${prefix}_${ts}.html"
-    let html = build_html_report(st.specs, st.battery, st.phase_records.view_of(), st.samples.view_of(), st.bat_test, st.oem_match, st.diag, scope)
+    let html = build_html_report(st.specs, st.battery, st.phase_records.view_of(), st.samples.view_of(), st.bat_test, st.oem_match, st.diag, st.thermal_diag, st.latest, st.cpu_boost_mode, scope)
     let ok = try std.sys.write_text(path, html)
     match move ok {
         .Ok(_) => {

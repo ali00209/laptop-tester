@@ -1,4 +1,7 @@
 #define _CRT_SECURE_NO_WARNINGS
+#ifdef _WIN32
+#pragma comment(linker, "/SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup")
+#endif
 #include <windows.h>
 #include <tlhelp32.h>
 #include <setupapi.h>
@@ -3293,4 +3296,65 @@ uint32_t hw_stress_win_query_state(uint64_t host) {
     if (IsZoomed(hwnd)) bits |= 1u;
     if ((GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_THICKFRAME) == 0) bits |= 2u;
     return bits;
+}
+
+/* =========================================================================
+ * Windows Processor Performance Boost Mode (Dynamic PowrProf.dll, Non-Admin)
+ * ========================================================================= */
+
+typedef DWORD (WINAPI *PowerGetActiveScheme_fn)(HKEY, GUID **);
+typedef DWORD (WINAPI *PowerReadACValueIndex_fn)(HKEY, const GUID *, const GUID *, const GUID *, LPDWORD);
+typedef DWORD (WINAPI *PowerWriteACValueIndex_fn)(HKEY, const GUID *, const GUID *, const GUID *, DWORD);
+typedef DWORD (WINAPI *PowerWriteDCValueIndex_fn)(HKEY, const GUID *, const GUID *, const GUID *, DWORD);
+typedef DWORD (WINAPI *PowerSetActiveScheme_fn)(HKEY, const GUID *);
+
+static const GUID k_sub_processor = { 0x54533251, 0x82be, 0x4824, { 0x96, 0xc1, 0x47, 0xb6, 0x0b, 0x74, 0x0d, 0x00 } };
+static const GUID k_perf_boost    = { 0xbe337238, 0x0d82, 0x4146, { 0xa9, 0x60, 0x4f, 0x37, 0x49, 0xd4, 0x70, 0xc7 } };
+
+typedef struct {
+    int tried;
+    int ok;
+    PowerGetActiveScheme_fn get_active;
+    PowerReadACValueIndex_fn read_ac;
+    PowerWriteACValueIndex_fn write_ac;
+    PowerWriteDCValueIndex_fn write_dc;
+    PowerSetActiveScheme_fn set_active;
+} PowrProfApi;
+
+static PowrProfApi g_pp = {0};
+
+static int ensure_powrprof(void) {
+    if (g_pp.tried) return g_pp.ok;
+    g_pp.tried = 1;
+    HMODULE h = LoadLibraryA("powrprof.dll");
+    if (!h) return 0;
+    g_pp.get_active = (PowerGetActiveScheme_fn)GetProcAddress(h, "PowerGetActiveScheme");
+    g_pp.read_ac    = (PowerReadACValueIndex_fn)GetProcAddress(h, "PowerReadACValueIndex");
+    g_pp.write_ac   = (PowerWriteACValueIndex_fn)GetProcAddress(h, "PowerWriteACValueIndex");
+    g_pp.write_dc   = (PowerWriteDCValueIndex_fn)GetProcAddress(h, "PowerWriteDCValueIndex");
+    g_pp.set_active = (PowerSetActiveScheme_fn)GetProcAddress(h, "PowerSetActiveScheme");
+    g_pp.ok = (g_pp.get_active && g_pp.read_ac && g_pp.write_ac && g_pp.write_dc && g_pp.set_active) ? 1 : 0;
+    return g_pp.ok;
+}
+
+int32_t hw_stress_get_boost_mode(void) {
+    if (!ensure_powrprof()) return -1;
+    GUID *scheme = NULL;
+    if (g_pp.get_active(NULL, &scheme) != ERROR_SUCCESS || !scheme) return -1;
+    DWORD idx = 0;
+    DWORD rc = g_pp.read_ac(NULL, scheme, &k_sub_processor, &k_perf_boost, &idx);
+    LocalFree(scheme);
+    return (rc == ERROR_SUCCESS) ? (int32_t)idx : -1;
+}
+
+int32_t hw_stress_set_boost_mode(int32_t mode) {
+    if (mode < 0 || mode > 6) return -1;
+    if (!ensure_powrprof()) return -1;
+    GUID *scheme = NULL;
+    if (g_pp.get_active(NULL, &scheme) != ERROR_SUCCESS || !scheme) return -1;
+    DWORD rc1 = g_pp.write_ac(NULL, scheme, &k_sub_processor, &k_perf_boost, (DWORD)mode);
+    DWORD rc2 = g_pp.write_dc(NULL, scheme, &k_sub_processor, &k_perf_boost, (DWORD)mode);
+    DWORD rc3 = g_pp.set_active(NULL, scheme);
+    LocalFree(scheme);
+    return (rc1 == ERROR_SUCCESS && rc2 == ERROR_SUCCESS && rc3 == ERROR_SUCCESS) ? 0 : -1;
 }

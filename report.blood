@@ -52,6 +52,9 @@ pub fn build_telemetry_json(
     bat_test: BatteryTestSession,
     oem: OemMatchResult,
     diag: DiagState,
+    td: ThermalSpikeDiag,
+    latest: TelemetrySample,
+    boost_mode: i32,
     scope: ReportScope,
 ) -> str {
     let b = std.bytes.Bytes.with_capacity(32768u64)
@@ -285,6 +288,28 @@ pub fn build_telemetry_json(
         push_kv_str(mut b, "Details", hw_test_metric_summary(diag, i), true)
         b.push_str("}")
     }
+    b.push_str("]},\"ThermalDiag\":{")
+    let tv = analyze_thermal_spikes(td, latest, boost_mode)
+    push_kv_str(mut b, "Overall", verdict_grade_label(tv.overall), false)
+    push_kv_str(mut b, "Headline", tv.headline, true)
+    push_kv_str(mut b, "Summary", tv.summary, true)
+    push_kv_str(mut b, "BoostMode", boost_mode_label(boost_mode), true)
+    push_kv_num(mut b, "MaxCoreSpreadC", fmt_f64_1(td.max_core_spread_c), true)
+    push_kv_num(mut b, "LowLoadSpikes", "${td.low_load_spikes}", true)
+    push_kv_num(mut b, "LowLoadPeakTempC", fmt_f64_1(td.low_load_peak_temp), true)
+    push_kv_num(mut b, "PeakClockMHz", fmt_f64_0(td.peak_clock_mhz), true)
+    push_kv_num(mut b, "PeakVidV", fmt_f64_2(td.peak_vid_v), true)
+    b.push_str(",\"Checks\":[")
+    for i in 0..tv.checks.len() {
+        let ck = tv.checks[i]
+        if i > 0u64 { b.push_byte(',') }
+        b.push_str("{")
+        push_kv_str(mut b, "Name", ck.name, false)
+        push_kv_str(mut b, "Grade", verdict_grade_label(ck.grade), true)
+        push_kv_str(mut b, "Reading", ck.reading, true)
+        push_kv_str(mut b, "Detail", ck.detail, true)
+        b.push_str("}")
+    }
     b.push_str("]}}")
     b.to_str() ?? "{}"
 }
@@ -297,9 +322,12 @@ pub fn build_html_report(
     bat_test: BatteryTestSession,
     oem: OemMatchResult,
     diag: DiagState,
+    td: ThermalSpikeDiag,
+    latest: TelemetrySample,
+    boost_mode: i32,
     scope: ReportScope,
 ) -> str {
-    let data_json = build_telemetry_json(specs, bat, phases, samples, bat_test, oem, diag, scope)
+    let data_json = build_telemetry_json(specs, bat, phases, samples, bat_test, oem, diag, td, latest, boost_mode, scope)
     let b = std.bytes.Bytes.with_capacity(data_json.len() + 24576u64)
     b.push_str(HTML_HEAD)
     b.push_str(data_json)
@@ -424,6 +452,10 @@ priv const HTML_HEAD: str = r##"<!DOCTYPE html>
     </div>
   </div>
   <div id="benchSection">
+    <div id="thermalDiagSection" style="display:none;">
+      <div class="section-title"><span class="dot"></span>CPU Thermal Spike &amp; Core-to-Core Spread Diagnosis</div>
+      <div class="card" id="thermalDiagCard" style="margin-bottom:14px;"></div>
+    </div>
     <div class="section-title"><span class="dot"></span>Stress Test Phase Benchmarks</div>
     <div class="phase-grid" id="phaseGrid"></div>
     <div class="section-title"><span class="dot"></span>Interactive Thermal, Fan &amp; Utilization Telemetry</div>
@@ -615,6 +647,17 @@ priv const HTML_TAIL: str = r##";
     drawLg(); draw(); window.addEventListener("resize", draw);
   }
   if (showBench) {
+    const td = DATA.ThermalDiag;
+    if (td && td.Checks && td.Checks.length > 0) {
+      document.getElementById("thermalDiagSection").style.display = "block";
+      const clsOf = g => g === "PASS" ? "ok" : (g === "FAIL" ? "danger" : (g === "WARN" ? "warn" : "info"));
+      document.getElementById("thermalDiagCard").innerHTML = `
+        <div class="card-head"><h3>${td.Headline}</h3><span class="badge ${clsOf(td.Overall)}">VERDICT: ${td.Overall}</span></div>
+        <div style="color:var(--muted);font-size:0.84rem;margin-bottom:10px;">${td.Summary} &bull; Windows Boost Mode: <strong>${td.BoostMode}</strong> &bull; Peak Clock: <strong>${td.PeakClockMHz} MHz</strong> &bull; Peak VID: <strong>${td.PeakVidV} V</strong></div>
+        <div class="table-wrap"><table><thead><tr><th>Status</th><th>Thermal Check</th><th>Measured</th><th>Diagnosis</th></tr></thead><tbody>
+        ${td.Checks.map(c => `<tr><td><span class="badge ${clsOf(c.Grade)}">${c.Grade}</span></td><td><strong>${c.Name}</strong></td><td>${c.Reading}</td><td>${c.Detail}</td></tr>`).join("")}
+        </tbody></table></div>`;
+    }
     makeChart("chartTemp", "legTemp", { yMin: 25, yMax: 108, yUnit: "°C", series: [
       { name: "CPU Package", color: "#ef4444", w: 2.4, unit: "°C", data: samples.map(s => s.hasCpuTemp ? s.cpuTemp : null) },
       { name: "GPU Core", color: "#a78bfa", w: 2.0, unit: "°C", data: samples.map(s => s.hasGpuTemp ? s.gpuTemp : null) },
