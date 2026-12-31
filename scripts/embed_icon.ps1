@@ -300,7 +300,35 @@ if (-not $okVer) {
     throw "UpdateResource(RT_VERSION, 1) failed"
 }
 
+# 4. Embed Windows UAC Application Manifest (RT_MANIFEST = 24, ID 1) requiring Administrator privileges
+$manifestXml = @"
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity version="$Version" processorArchitecture="amd64" name="BloodStressSuite.stress_suite" type="win32"/>
+  <description>Blood Hardware Stress, Battery and Diagnostic Suite</description>
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="requireAdministrator" uiAccess="false"/>
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+    </application>
+  </compatibility>
+</assembly>
+"@
+$manifestBytes = [System.Text.Encoding]::UTF8.GetBytes($manifestXml)
+$RT_MANIFEST = [IntPtr]24
+$okMan = [PeIconUpdater]::UpdateResource($hUpd, $RT_MANIFEST, [IntPtr]1, $LANG_NEUTRAL, $manifestBytes, [uint32]$manifestBytes.Length)
+if (-not $okMan) {
+    [void][PeIconUpdater]::EndUpdateResource($hUpd, $true)
+    throw "UpdateResource(RT_MANIFEST, 1) failed"
+}
+
 if (-not [PeIconUpdater]::EndUpdateResource($hUpd, $false)) {
     throw "EndUpdateResource failed (Win32 error $([Runtime.InteropServices.Marshal]::GetLastWin32Error()))"
 }
-Write-Output ("Embedded Windows icon + VERSIONINFO ($Version) into: " + $fullExe)
+Write-Output ("Embedded Windows icon + VERSIONINFO ($Version) + requireAdministrator manifest into: " + $fullExe)

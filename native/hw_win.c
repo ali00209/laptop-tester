@@ -27,6 +27,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "pawnio_modules.h"
 
 /* =========================================================================
  * Helpers
@@ -675,7 +676,299 @@ static size_t append_sens_line(uint8_t *buf, size_t cap, size_t pos,
 }
 
 /* =========================================================================
- * Live Telemetry (Windows CPU/RAM/Battery/PDH/NVMe/NVML + HWiNFO64 SM2)
+ * Tracked Sensor Min/Max + PawnIO Ring-0 Engine (IntelMSR, DellSMM, AMD, PCH)
+ * ========================================================================= */
+
+typedef struct {
+    char key[160];
+    double vmin;
+    double vmax;
+} SensorMinMax;
+
+static SensorMinMax g_smm_track[192];
+static int g_smm_track_count = 0;
+
+static size_t append_sens_tracked(uint8_t *buf, size_t cap, size_t pos,
+                                  uint32_t rtype, const char *sname, const char *lbl, const char *unit,
+                                  double val) {
+    if (!isfinite(val)) return pos;
+    char key[160];
+    snprintf(key, sizeof(key), "%s|%s", sname, lbl);
+    double vmin = val, vmax = val;
+    int found = 0;
+    for (int i = 0; i < g_smm_track_count; i++) {
+        if (strcmp(g_smm_track[i].key, key) == 0) {
+            if (val < g_smm_track[i].vmin) g_smm_track[i].vmin = val;
+            if (val > g_smm_track[i].vmax) g_smm_track[i].vmax = val;
+            vmin = g_smm_track[i].vmin;
+            vmax = g_smm_track[i].vmax;
+            found = 1;
+            break;
+        }
+    }
+    if (!found && g_smm_track_count < 192) {
+        snprintf(g_smm_track[g_smm_track_count].key, sizeof(g_smm_track[0].key), "%s", key);
+        g_smm_track[g_smm_track_count].vmin = val;
+        g_smm_track[g_smm_track_count].vmax = val;
+        g_smm_track_count++;
+    }
+    return append_sens_line(buf, cap, pos, rtype, sname, lbl, unit, val, vmin, vmax);
+}
+
+typedef HRESULT (STDAPICALLTYPE *pawnio_version_fn)(PULONG);
+typedef HRESULT (STDAPICALLTYPE *pawnio_open_fn)(PHANDLE);
+typedef HRESULT (STDAPICALLTYPE *pawnio_load_fn)(HANDLE, const UCHAR *, SIZE_T);
+typedef HRESULT (STDAPICALLTYPE *pawnio_execute_fn)(HANDLE, PCSTR, const ULONG64 *, SIZE_T, PULONG64, SIZE_T, PSIZE_T);
+typedef HRESULT (STDAPICALLTYPE *pawnio_close_fn)(HANDLE);
+
+typedef struct {
+    int initialized;
+    int dll_loaded;
+    int status_code; /* 0=not_found, 1=connected, 2=needs_admin, 3=error */
+    ULONG version;
+    HRESULT last_hr;
+    char dll_path[512];
+
+    HMODULE mod;
+    pawnio_version_fn fn_version;
+    pawnio_open_fn fn_open;
+    pawnio_load_fn fn_load;
+    pawnio_execute_fn fn_execute;
+    pawnio_close_fn fn_close;
+
+    HANDLE h_intel;
+    HANDLE h_pch;
+    HANDLE h_dell;
+    HANDLE h_amd;
+
+    /* Physical core topology for per-core MSR reads */
+    int core_count;
+    GROUP_AFFINITY core_aff[64];
+
+    /* Intel MSR cached constants + RAPL energy accumulators */
+    double intel_tjmax;
+    double intel_energy_unit;
+    int intel_rapl_init;
+    uint32_t prev_pkg_energy;
+    uint32_t prev_pp0_energy;
+    uint32_t prev_pp1_energy;
+    double prev_rapl_t;
+
+    /* AMD RAPL accumulators */
+    double amd_energy_unit;
+    int amd_rapl_init;
+    uint32_t prev_amd_energy;
+    double prev_amd_t;
+} PawnIoEngine;
+
+static PawnIoEngine g_pio = {0};
+
+static void pio_close_handles(void) {
+    if (g_pio.fn_close) {
+        if (g_pio.h_intel) { g_pio.fn_close(g_pio.h_intel); g_pio.h_intel = NULL; }
+        if (g_pio.h_pch)   { g_pio.fn_close(g_pio.h_pch);   g_pio.h_pch = NULL; }
+        if (g_pio.h_dell)  { g_pio.fn_close(g_pio.h_dell);  g_pio.h_dell = NULL; }
+        if (g_pio.h_amd)   { g_pio.fn_close(g_pio.h_amd);   g_pio.h_amd = NULL; }
+    }
+}
+
+static void pio_discover_cores(void) {
+    if (g_pio.core_count > 0) return;
+    DWORD len = 0;
+    GetLogicalProcessorInformationEx(RelationProcessorCore, NULL, &len);
+    if (len > 0) {
+        uint8_t *buf = (uint8_t *)malloc(len);
+        if (buf) {
+            if (GetLogicalProcessorInformationEx(RelationProcessorCore, (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)buf, &len)) {
+                DWORD off = 0;
+                while (off < len && g_pio.core_count < 64) {
+                    PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX info = (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)(buf + off);
+                    if (info->Relationship == RelationProcessorCore && info->Processor.GroupCount > 0) {
+                        GROUP_AFFINITY ga = info->Processor.GroupMask[0];
+                        /* Pick the lowest set bit (first thread of this physical core) */
+                        KAFFINITY lowest = ga.Mask & (~ga.Mask + 1);
+                        if (lowest != 0) {
+                            ga.Mask = lowest;
+                            g_pio.core_aff[g_pio.core_count++] = ga;
+                        }
+                    }
+                    if (info->Size == 0) break;
+                    off += info->Size;
+                }
+            }
+            free(buf);
+        }
+    }
+    if (g_pio.core_count == 0) {
+        g_pio.core_count = 1;
+        ZeroMemory(&g_pio.core_aff[0], sizeof(GROUP_AFFINITY));
+        g_pio.core_aff[0].Mask = 1;
+    }
+}
+
+static int pio_load_dll(void) {
+    if (g_pio.dll_loaded) return 1;
+    char exe_dir[512] = "";
+    char cand_exe[560] = "";
+    DWORD elen = GetModuleFileNameA(NULL, exe_dir, sizeof(exe_dir));
+    if (elen > 0 && elen < sizeof(exe_dir)) {
+        char *sl = strrchr(exe_dir, '\\');
+        if (sl) *sl = '\0';
+        snprintf(cand_exe, sizeof(cand_exe), "%s\\PawnIOLib.dll", exe_dir);
+    }
+
+    const char *cands[4] = {
+        cand_exe[0] ? cand_exe : NULL,
+        "C:\\Program Files\\PawnIO\\PawnIOLib.dll",
+        "PawnIOLib.dll",
+        NULL
+    };
+    HMODULE h = NULL;
+    for (int i = 0; i < 3; i++) {
+        if (!cands[i]) continue;
+        h = LoadLibraryA(cands[i]);
+        if (h) {
+            snprintf(g_pio.dll_path, sizeof(g_pio.dll_path), "%s", cands[i]);
+            break;
+        }
+    }
+    if (!h) return 0;
+
+    g_pio.mod = h;
+    g_pio.fn_version = (pawnio_version_fn)GetProcAddress(h, "pawnio_version");
+    g_pio.fn_open    = (pawnio_open_fn)GetProcAddress(h, "pawnio_open");
+    g_pio.fn_load    = (pawnio_load_fn)GetProcAddress(h, "pawnio_load");
+    g_pio.fn_execute = (pawnio_execute_fn)GetProcAddress(h, "pawnio_execute");
+    g_pio.fn_close   = (pawnio_close_fn)GetProcAddress(h, "pawnio_close");
+    if (!g_pio.fn_open || !g_pio.fn_load || !g_pio.fn_execute || !g_pio.fn_close) {
+        return 0;
+    }
+    if (g_pio.fn_version) {
+        ULONG v = 0;
+        if (SUCCEEDED(g_pio.fn_version(&v))) g_pio.version = v;
+    }
+    g_pio.dll_loaded = 1;
+    return 1;
+}
+
+static HANDLE pio_open_module(const uint8_t *blob, size_t sz, HRESULT *open_hr_out) {
+    HANDLE h = NULL;
+    HRESULT hr = g_pio.fn_open(&h);
+    if (open_hr_out) *open_hr_out = hr;
+    if (FAILED(hr) || !h) return NULL;
+    HRESULT lhr = g_pio.fn_load(h, (const UCHAR *)blob, (SIZE_T)sz);
+    if (FAILED(lhr)) {
+        g_pio.fn_close(h);
+        return NULL;
+    }
+    return h;
+}
+
+static int pio_read_msr_h(HANDLE h, uint32_t msr, uint64_t *val_out) {
+    if (!h || !g_pio.fn_execute) return 0;
+    ULONG64 in_v[1] = { (ULONG64)msr };
+    ULONG64 out_v[1] = { 0 };
+    SIZE_T rsz = 0;
+    HRESULT hr = g_pio.fn_execute(h, "ioctl_read_msr", in_v, 1, out_v, 1, &rsz);
+    if (SUCCEEDED(hr) && rsz >= 1) {
+        *val_out = (uint64_t)out_v[0];
+        return 1;
+    }
+    return 0;
+}
+
+static int pio_read_msr_core(HANDLE h, int core_idx, uint32_t msr, uint64_t *val_out) {
+    if (core_idx < 0 || core_idx >= g_pio.core_count) return pio_read_msr_h(h, msr, val_out);
+    GROUP_AFFINITY prev;
+    BOOL pinned = SetThreadGroupAffinity(GetCurrentThread(), &g_pio.core_aff[core_idx], &prev);
+    int ok = pio_read_msr_h(h, msr, val_out);
+    if (pinned) SetThreadGroupAffinity(GetCurrentThread(), &prev, NULL);
+    return ok;
+}
+
+static int pio_dell_smm(uint32_t eax, uint32_t ebx, uint32_t *out_eax) {
+    if (!g_pio.h_dell || !g_pio.fn_execute) return 0;
+    ULONG64 in_r[6] = { (ULONG64)eax, 0, 0, (ULONG64)ebx, 0, 0 };
+    ULONG64 out_r[6] = { 0, 0, 0, 0, 0, 0 };
+    SIZE_T rsz = 0;
+    HRESULT hr = g_pio.fn_execute(g_pio.h_dell, "ioctl_query_smm", in_r, 6, out_r, 6, &rsz);
+    if (SUCCEEDED(hr) && rsz >= 1) {
+        *out_eax = (uint32_t)(out_r[0] & 0xFFFFFFFFu);
+        return 1;
+    }
+    return 0;
+}
+
+static void init_pawnio_engine(int force_retry) {
+    if (g_pio.initialized && !force_retry) return;
+    if (force_retry) {
+        pio_close_handles();
+        g_pio.intel_rapl_init = 0;
+        g_pio.amd_rapl_init = 0;
+    }
+    g_pio.initialized = 1;
+    pio_discover_cores();
+
+    if (!pio_load_dll()) {
+        g_pio.status_code = 0; /* not_found */
+        g_pio.last_hr = HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+        return;
+    }
+
+    /* Probe driver access first */
+    HANDLE probe = NULL;
+    HRESULT hr = g_pio.fn_open(&probe);
+    g_pio.last_hr = hr;
+    if (FAILED(hr) || !probe) {
+        if (hr == (HRESULT)0x80070005 || hr == E_ACCESSDENIED) {
+            g_pio.status_code = 2; /* needs_admin */
+        } else if (hr == (HRESULT)0x80070002 || hr == (HRESULT)0x80070003) {
+            g_pio.status_code = 0; /* not_found */
+        } else {
+            g_pio.status_code = 3; /* error */
+        }
+        return;
+    }
+    g_pio.fn_close(probe);
+
+    /* Load hardware modules applicable to this machine (incompatible modules cleanly return NULL) */
+    g_pio.h_intel = pio_open_module(k_pawnio_intel_msr, sizeof(k_pawnio_intel_msr), NULL);
+    g_pio.h_pch   = pio_open_module(k_pawnio_intel_pch, sizeof(k_pawnio_intel_pch), NULL);
+    g_pio.h_dell  = pio_open_module(k_pawnio_dell_smm,  sizeof(k_pawnio_dell_smm),  NULL);
+    g_pio.h_amd   = pio_open_module(k_pawnio_amd_fam17, sizeof(k_pawnio_amd_fam17), NULL);
+
+    if (g_pio.h_intel) {
+        g_pio.intel_tjmax = 100.0;
+        uint64_t tgt = 0;
+        if (pio_read_msr_h(g_pio.h_intel, 0x1A2u, &tgt)) {
+            uint32_t tj = (uint32_t)((tgt >> 16) & 0xFFu);
+            if (tj >= 60u && tj <= 125u) g_pio.intel_tjmax = (double)tj;
+        }
+        g_pio.intel_energy_unit = 1.0 / 16384.0;
+        uint64_t ru = 0;
+        if (pio_read_msr_h(g_pio.h_intel, 0x606u, &ru)) {
+            uint32_t esu = (uint32_t)((ru >> 8) & 0x1Fu);
+            if (esu < 31u) g_pio.intel_energy_unit = 1.0 / (double)(1ULL << esu);
+        }
+    }
+    if (g_pio.h_amd) {
+        g_pio.amd_energy_unit = 1.0 / 65536.0;
+        uint64_t ru = 0;
+        if (pio_read_msr_h(g_pio.h_amd, 0xC0010299u, &ru)) {
+            uint32_t esu = (uint32_t)((ru >> 8) & 0x1Fu);
+            if (esu < 31u) g_pio.amd_energy_unit = 1.0 / (double)(1ULL << esu);
+        }
+    }
+
+    if (g_pio.h_intel || g_pio.h_amd || g_pio.h_dell || g_pio.h_pch) {
+        g_pio.status_code = 1; /* connected */
+    } else {
+        g_pio.status_code = 3; /* error */
+    }
+}
+
+/* =========================================================================
+ * Live Telemetry (PawnIO Ring-0 + Native Windows PDH / NVMe / NVML / OS)
  * ========================================================================= */
 
 static uint64_t g_prev_idle = 0;
@@ -710,19 +1003,6 @@ static double sample_windows_cpu_pct(void) {
     return pct;
 }
 
-static void read_cstr_ascii(const uint8_t *src, size_t max_len, char *dst, size_t dst_sz) {
-    size_t n = 0;
-    while (n < max_len && n + 1 < dst_sz && src[n] != 0) {
-        uint8_t c = src[n];
-        if (c == '\t' || c == '\r' || c == '\n') dst[n] = ' ';
-        else if (c >= 32 && c < 127) dst[n] = (char)c;
-        else dst[n] = ' ';
-        n++;
-    }
-    dst[n] = '\0';
-    trim_spaces(dst);
-}
-
 uint64_t hw_stress_poll_telemetry(uint8_t *buf, size_t cap) {
     double win_cpu = sample_windows_cpu_pct();
 
@@ -750,76 +1030,207 @@ uint64_t hw_stress_poll_telemetry(uint8_t *buf, size_t cap) {
     char hhmmss[16];
     snprintf(hhmmss, sizeof(hhmmss), "%02u:%02u:%02u", st.wHour, st.wMinute, st.wSecond);
 
-    HANDLE hmap = OpenFileMappingA(FILE_MAP_READ, FALSE, "Global\\HWiNFO_SENS_SM2");
-    int hwinfo_ok = 0;
-    const uint8_t *view = NULL;
-    uint32_t off_sens = 0, sz_sens = 0, num_sens = 0;
-    uint32_t off_read = 0, sz_read = 0, num_read = 0;
-    if (hmap) {
-        const uint8_t *hdr = (const uint8_t *)MapViewOfFile(hmap, FILE_MAP_READ, 0, 0, 64);
-        if (hdr) {
-            memcpy(&off_sens, hdr + 20, 4);
-            memcpy(&sz_sens,  hdr + 24, 4);
-            memcpy(&num_sens, hdr + 28, 4);
-            memcpy(&off_read, hdr + 32, 4);
-            memcpy(&sz_read,  hdr + 36, 4);
-            memcpy(&num_read, hdr + 40, 4);
-            UnmapViewOfFile(hdr);
-            if (sz_sens >= 136 && sz_read >= 308 && num_sens < 512 && num_read < 4096) {
-                SIZE_T total = (SIZE_T)off_read + (SIZE_T)sz_read * (SIZE_T)num_read;
-                SIZE_T sens_end = (SIZE_T)off_sens + (SIZE_T)sz_sens * (SIZE_T)num_sens;
-                if (sens_end > total) total = sens_end;
-                view = (const uint8_t *)MapViewOfFile(hmap, FILE_MAP_READ, 0, 0, total);
-                if (view) hwinfo_ok = 1;
-            }
-        }
-    }
+    init_pawnio_engine(0);
+    int ring0_ok = (g_pio.status_code == 1) ? 1 : 0;
 
     size_t pos = 0;
     char line[512];
     snprintf(line, sizeof(line), "META\t%d\t%.1f\t%.1f\t%llu\t%d\t%d\t%s\n",
-             hwinfo_ok, win_cpu, ram_load, (unsigned long long)avail_mb, bat_pct, ac_online, hhmmss);
+             ring0_ok, win_cpu, ram_load, (unsigned long long)avail_mb, bat_pct, ac_online, hhmmss);
     pos = append_str(buf, cap, pos, line);
 
-    if (hwinfo_ok && view) {
-        char sensor_names[256][128];
-        uint32_t s_count = num_sens < 256 ? num_sens : 256;
-        for (uint32_t i = 0; i < s_count; i++) {
-            const uint8_t *sb = view + (size_t)off_sens + (size_t)i * (size_t)sz_sens;
-            read_cstr_ascii(sb + 8, 128, sensor_names[i], 128);
-        }
-        for (uint32_t i = 0; i < num_read; i++) {
-            const uint8_t *rb = view + (size_t)off_read + (size_t)i * (size_t)sz_read;
-            uint32_t rtype = 0, sidx = 0;
-            double val = 0.0, vmin = 0.0, vmax = 0.0;
-            memcpy(&rtype, rb, 4);
-            memcpy(&sidx,  rb + 4, 4);
-            memcpy(&val,   rb + 284, 8);
-            memcpy(&vmin,  rb + 292, 8);
-            memcpy(&vmax,  rb + 300, 8);
-            if (!isfinite(val)) val = 0.0;
-            if (!isfinite(vmin)) vmin = val;
-            if (!isfinite(vmax)) vmax = val;
+    int has_ring0_cpu_temp = 0;
 
-            char lbl[128], unit[24];
-            read_cstr_ascii(rb + 12, 128, lbl, sizeof(lbl));
-            read_cstr_ascii(rb + 268, 16, unit, sizeof(unit));
-            if (strcmp(unit, "C") == 0 || (strlen(unit) == 2 && unit[1] == 'C')) {
-                strcpy(unit, "C");
+    /* 1. PawnIO Intel MSRs (Per-Core DTS Temps, Package Temp, Clocks, VIDs, RAPL Watts, Throttling) */
+    if (g_pio.h_intel) {
+        double max_core_t = -999.0;
+        int any_throttled = 0;
+        uint64_t v = 0;
+
+        for (int c = 0; c < g_pio.core_count; c++) {
+            char lbl[64];
+            if (pio_read_msr_core(g_pio.h_intel, c, 0x19Cu, &v)) {
+                if (v & 0x80000000ULL) {
+                    uint32_t dist = (uint32_t)((v >> 16) & 0x7Fu);
+                    double ct = g_pio.intel_tjmax - (double)dist;
+                    if (ct > 0.0 && ct < 130.0) {
+                        snprintf(lbl, sizeof(lbl), "Core %d", c);
+                        pos = append_sens_tracked(buf, cap, pos, 1, "PawnIO IntelMSR", lbl, "C", ct);
+                        if (ct > max_core_t) max_core_t = ct;
+                        has_ring0_cpu_temp = 1;
+                    }
+                }
+                if ((v & 1ULL) || (v & 4ULL)) any_throttled = 1;
             }
-            const char *sname = (sidx < s_count) ? sensor_names[sidx] : "Unknown";
-            int n = snprintf(line, sizeof(line), "SENS\t%u\t%s\t%s\t%s\t%.2f\t%.2f\t%.2f\n",
-                             rtype, sname, lbl, unit, val, vmin, vmax);
-            if (n > 0 && pos + (size_t)n < cap) {
-                memcpy(buf + pos, line, (size_t)n);
-                pos += (size_t)n;
+            if (pio_read_msr_core(g_pio.h_intel, c, 0x198u, &v)) {
+                uint32_t ratio = (uint32_t)((v >> 8) & 0xFFu);
+                if (ratio > 0u && ratio < 120u) {
+                    double mhz = (double)ratio * 100.0;
+                    snprintf(lbl, sizeof(lbl), "Core %d Clock", c);
+                    pos = append_sens_tracked(buf, cap, pos, 6, "PawnIO IntelMSR", lbl, "MHz", mhz);
+                }
+                uint32_t vid_raw = (uint32_t)((v >> 32) & 0xFFFFu);
+                if (vid_raw > 1000u && vid_raw < 20000u) {
+                    double vid = (double)vid_raw / 8192.0;
+                    snprintf(lbl, sizeof(lbl), "Core %d VID", c);
+                    pos = append_sens_tracked(buf, cap, pos, 2, "PawnIO IntelMSR", lbl, "V", vid);
+                }
             }
         }
-        UnmapViewOfFile(view);
+
+        if (pio_read_msr_h(g_pio.h_intel, 0x1B1u, &v)) {
+            uint32_t dist = (uint32_t)((v >> 16) & 0x7Fu);
+            double pkgt = g_pio.intel_tjmax - (double)dist;
+            if (pkgt > 0.0 && pkgt < 130.0) {
+                pos = append_sens_tracked(buf, cap, pos, 1, "PawnIO IntelMSR", "CPU Package", "C", pkgt);
+                has_ring0_cpu_temp = 1;
+            }
+            if ((v & 1ULL) || (v & 4ULL)) any_throttled = 1;
+        }
+        if (max_core_t > 0.0) {
+            pos = append_sens_tracked(buf, cap, pos, 1, "PawnIO IntelMSR", "Core Max", "C", max_core_t);
+        }
+
+        int pwr_lim = 0;
+        if (pio_read_msr_h(g_pio.h_intel, 0x64Fu, &v)) {
+            if ((v & 1ULL) || (v & 2ULL)) any_throttled = 1;
+            if ((v & (1ULL << 10)) || (v & (1ULL << 11))) pwr_lim = 1;
+        }
+        pos = append_sens_tracked(buf, cap, pos, 8, "PawnIO IntelMSR", "Thermal Throttling", "Yes/No", any_throttled ? 1.0 : 0.0);
+        pos = append_sens_tracked(buf, cap, pos, 8, "PawnIO IntelMSR", "Power Limit Exceeded", "Yes/No", pwr_lim ? 1.0 : 0.0);
+
+        /* Intel RAPL Package / IA Cores / IGPU Power (W) */
+        double tnow = now_sec();
+        uint64_t e_pkg = 0, e_pp0 = 0, e_pp1 = 0;
+        int ok_pkg = pio_read_msr_h(g_pio.h_intel, 0x611u, &e_pkg);
+        int ok_pp0 = pio_read_msr_h(g_pio.h_intel, 0x639u, &e_pp0);
+        int ok_pp1 = pio_read_msr_h(g_pio.h_intel, 0x641u, &e_pp1);
+        if (ok_pkg) {
+            uint32_t cur_pkg = (uint32_t)(e_pkg & 0xFFFFFFFFu);
+            uint32_t cur_pp0 = (uint32_t)(e_pp0 & 0xFFFFFFFFu);
+            uint32_t cur_pp1 = (uint32_t)(e_pp1 & 0xFFFFFFFFu);
+            if (g_pio.intel_rapl_init) {
+                double dt = tnow - g_pio.prev_rapl_t;
+                if (dt > 0.05 && dt < 30.0) {
+                    double pkg_w = (double)(cur_pkg - g_pio.prev_pkg_energy) * g_pio.intel_energy_unit / dt;
+                    if (pkg_w >= 0.0 && pkg_w < 400.0) {
+                        pos = append_sens_tracked(buf, cap, pos, 5, "PawnIO IntelMSR", "CPU Package Power", "W", pkg_w);
+                    }
+                    if (ok_pp0) {
+                        double pp0_w = (double)(cur_pp0 - g_pio.prev_pp0_energy) * g_pio.intel_energy_unit / dt;
+                        if (pp0_w >= 0.0 && pp0_w < 400.0) {
+                            pos = append_sens_tracked(buf, cap, pos, 5, "PawnIO IntelMSR", "IA Cores Power", "W", pp0_w);
+                        }
+                    }
+                    if (ok_pp1) {
+                        double pp1_w = (double)(cur_pp1 - g_pio.prev_pp1_energy) * g_pio.intel_energy_unit / dt;
+                        if (pp1_w >= 0.0 && pp1_w < 200.0) {
+                            pos = append_sens_tracked(buf, cap, pos, 5, "PawnIO IntelMSR", "IGPU Power", "W", pp1_w);
+                        }
+                    }
+                }
+            }
+            g_pio.prev_pkg_energy = cur_pkg;
+            g_pio.prev_pp0_energy = cur_pp0;
+            g_pio.prev_pp1_energy = cur_pp1;
+            g_pio.prev_rapl_t = tnow;
+            g_pio.intel_rapl_init = 1;
+        }
     }
-    if (hmap) CloseHandle(hmap);
 
-    /* Always collect native Windows PDH + NVMe IOCTL + NVML sensors */
+    /* 2. PawnIO Intel PCH Thermal */
+    if (g_pio.h_pch && g_pio.fn_execute) {
+        ULONG64 out_v[2] = { 0, 0 };
+        SIZE_T rsz = 0;
+        if (SUCCEEDED(g_pio.fn_execute(g_pio.h_pch, "ioctl_read_raw", NULL, 0, out_v, 2, &rsz)) && rsz >= 2) {
+            uint32_t raw = (uint32_t)(out_v[0] & 0xFFFFFFFFu);
+            uint32_t route = (uint32_t)(out_v[1] & 0xFFFFFFFFu);
+            double pch_c = -1.0;
+            if (route == 1u) {
+                pch_c = (double)(raw & 0xFFu) * 0.5 - 50.0;
+            } else if (route == 2u) {
+                uint32_t v8 = raw & 0xFFu;
+                if (v8 > 5u && v8 < 125u) pch_c = (double)v8;
+            }
+            if (pch_c > 5.0 && pch_c < 125.0) {
+                pos = append_sens_tracked(buf, cap, pos, 1, "PawnIO IntelPCH", "PCH Temperature", "C", pch_c);
+            }
+        }
+    }
+
+    /* 3. PawnIO AMD Family 17h-1Ah (Ryzen Tctl/Tdie + Package Power) */
+    if (g_pio.h_amd && g_pio.fn_execute) {
+        ULONG64 smn_in[1] = { 0x00059800ULL };
+        ULONG64 smn_out[1] = { 0 };
+        SIZE_T rsz = 0;
+        if (SUCCEEDED(g_pio.fn_execute(g_pio.h_amd, "ioctl_read_smn", smn_in, 1, smn_out, 1, &rsz)) && rsz >= 1) {
+            uint32_t raw = (uint32_t)(smn_out[0] & 0xFFFFFFFFu);
+            double t = (double)((raw >> 21) & 0x7FFu) * 0.125;
+            if (raw & (1u << 19)) t -= 49.0;
+            if (t > 5.0 && t < 130.0) {
+                pos = append_sens_tracked(buf, cap, pos, 1, "PawnIO AMD", "CPU (Tctl/Tdie)", "C", t);
+                has_ring0_cpu_temp = 1;
+            }
+        }
+        uint64_t e_amd = 0;
+        if (pio_read_msr_h(g_pio.h_amd, 0xC001029Bu, &e_amd)) {
+            double tnow = now_sec();
+            uint32_t cur_e = (uint32_t)(e_amd & 0xFFFFFFFFu);
+            if (g_pio.amd_rapl_init) {
+                double dt = tnow - g_pio.prev_amd_t;
+                if (dt > 0.05 && dt < 30.0) {
+                    double pw = (double)(cur_e - g_pio.prev_amd_energy) * g_pio.amd_energy_unit / dt;
+                    if (pw >= 0.0 && pw < 400.0) {
+                        pos = append_sens_tracked(buf, cap, pos, 5, "PawnIO AMD", "CPU Package Power", "W", pw);
+                    }
+                }
+            }
+            g_pio.prev_amd_energy = cur_e;
+            g_pio.prev_amd_t = tnow;
+            g_pio.amd_rapl_init = 1;
+        }
+    }
+
+    /* 4. PawnIO Dell SMM (Fan RPM + Dell Board Thermal Sensors) */
+    if (g_pio.h_dell) {
+        for (uint32_t f = 0; f < 3; f++) {
+            uint32_t rpm_raw = 0;
+            if (pio_dell_smm(0x02A3u, f, &rpm_raw)) {
+                uint32_t rpm = rpm_raw & 0xFFFFu;
+                if (rpm != 0xFFFFu && rpm <= 15000u) {
+                    uint32_t ftype = 0xFFFFu;
+                    (void)pio_dell_smm(0x03A3u, f, &ftype);
+                    uint32_t ft = ftype & 0xFFu;
+                    char flbl[48];
+                    if (ft == 0u || ft == 0x10u) snprintf(flbl, sizeof(flbl), "CPU Fan %u", f + 1u);
+                    else if (ft == 1u) snprintf(flbl, sizeof(flbl), "System Fan %u", f + 1u);
+                    else if (ft == 2u) snprintf(flbl, sizeof(flbl), "GPU Fan %u", f + 1u);
+                    else snprintf(flbl, sizeof(flbl), "Chassis Fan %u", f + 1u);
+                    pos = append_sens_tracked(buf, cap, pos, 3, "PawnIO DellSMM", flbl, "RPM", (double)rpm);
+                }
+            }
+        }
+        for (uint32_t s = 0; s < 5; s++) {
+            uint32_t traw = 0;
+            if (pio_dell_smm(0x10A3u, s, &traw)) {
+                uint32_t tc = traw & 0xFFu;
+                if (tc > 5u && tc < 125u && tc != 0x99u) {
+                    uint32_t stype = 0xFFu;
+                    (void)pio_dell_smm(0x11A3u, s, &stype);
+                    uint32_t st0 = stype & 0xFFu;
+                    char tlbl[48];
+                    if (st0 == 0u) snprintf(tlbl, sizeof(tlbl), "Dell EC CPU");
+                    else if (st0 == 1u) snprintf(tlbl, sizeof(tlbl), "Dell EC GPU");
+                    else if (st0 == 2u) snprintf(tlbl, sizeof(tlbl), "Dell EC SODIMM");
+                    else if (st0 == 4u) snprintf(tlbl, sizeof(tlbl), "Dell EC Ambient");
+                    else snprintf(tlbl, sizeof(tlbl), "Dell EC Sensor %u", s);
+                    pos = append_sens_tracked(buf, cap, pos, 1, "PawnIO DellSMM", tlbl, "C", (double)tc);
+                }
+            }
+        }
+    }
+
+    /* 5. Always collect Native Windows PDH + NVMe IOCTL + NVML sensors */
     init_native_pdh();
     init_native_nvml();
 
@@ -842,60 +1253,56 @@ uint64_t hw_stress_poll_telemetry(uint8_t *buf, size_t cap) {
         }
     }
 
-    double nvme_temp_c = 0.0;
-    int has_nvme_temp = query_native_nvme_temp_c(&nvme_temp_c);
+    if (!has_ring0_cpu_temp && has_thermal && pdh_thermal_dk > 2500.0 && pdh_thermal_dk < 4500.0) {
+        double tc = (pdh_thermal_dk / 10.0) - 273.15;
+        pos = append_sens_tracked(buf, cap, pos, 1, "Windows ACPI", "ACPI Thermal Zone", "C", tc);
+    }
 
-    if (!hwinfo_ok) {
-        if (has_thermal && pdh_thermal_dk > 2500.0 && pdh_thermal_dk < 4500.0) {
-            double tc = (pdh_thermal_dk / 10.0) - 273.15;
-            pos = append_sens_line(buf, cap, pos, 1, "Windows ACPI", "ACPI Thermal Zone", "C", tc, tc, tc);
+    double nvme_temp_c = 0.0;
+    if (query_native_nvme_temp_c(&nvme_temp_c)) {
+        pos = append_sens_tracked(buf, cap, pos, 1, "Windows Storage", "Drive Temperature", "C", nvme_temp_c);
+    }
+
+    if (g_nvml.available) {
+        unsigned int uval = 0;
+        if (g_nvml.get_temp && g_nvml.get_temp(g_nvml.dev, 0, &uval) == 0) {
+            pos = append_sens_tracked(buf, cap, pos, 1, "NVIDIA NVML", "GPU Core Temperature", "C", (double)uval);
         }
-        if (has_nvme_temp) {
-            pos = append_sens_line(buf, cap, pos, 1, "Windows Storage", "Drive Temperature", "C", nvme_temp_c, nvme_temp_c, nvme_temp_c);
+        if (g_nvml.get_fan && g_nvml.get_fan(g_nvml.dev, &uval) == 0) {
+            pos = append_sens_tracked(buf, cap, pos, 3, "NVIDIA NVML", "GPU Fan Speed", "%", (double)uval);
         }
-        if (g_nvml.available) {
-            unsigned int uval = 0;
-            if (g_nvml.get_temp && g_nvml.get_temp(g_nvml.dev, 0, &uval) == 0) {
-                pos = append_sens_line(buf, cap, pos, 1, "NVIDIA NVML", "GPU Core Temperature", "C", (double)uval, (double)uval, (double)uval);
-            }
-            if (g_nvml.get_fan && g_nvml.get_fan(g_nvml.dev, &uval) == 0) {
-                pos = append_sens_line(buf, cap, pos, 3, "NVIDIA NVML", "GPU Fan Speed", "%", (double)uval, (double)uval, (double)uval);
-            }
-            if (g_nvml.get_power && g_nvml.get_power(g_nvml.dev, &uval) == 0) {
-                double pw = (double)uval / 1000.0;
-                pos = append_sens_line(buf, cap, pos, 5, "NVIDIA NVML", "GPU Power", "W", pw, pw, pw);
-            }
-            if (g_nvml.get_clock && g_nvml.get_clock(g_nvml.dev, 0, &uval) == 0) {
-                pos = append_sens_line(buf, cap, pos, 6, "NVIDIA NVML", "GPU Clock", "MHz", (double)uval, (double)uval, (double)uval);
-            }
-            NvmlUtil nu = {0, 0};
-            if (g_nvml.get_util && g_nvml.get_util(g_nvml.dev, &nu) == 0) {
-                pos = append_sens_line(buf, cap, pos, 7, "NVIDIA NVML", "GPU Core Load", "%", (double)nu.gpu, (double)nu.gpu, (double)nu.gpu);
-            }
+        if (g_nvml.get_power && g_nvml.get_power(g_nvml.dev, &uval) == 0) {
+            pos = append_sens_tracked(buf, cap, pos, 5, "NVIDIA NVML", "GPU Power", "W", (double)uval / 1000.0);
         }
-        if (has_cpu_perf && g_pdh.base_mhz > 0) {
-            double eff_mhz = (double)g_pdh.base_mhz * (pdh_cpu_perf / 100.0);
-            pos = append_sens_line(buf, cap, pos, 6, "Windows PDH", "CPU Effective Clock", "MHz", eff_mhz, eff_mhz, eff_mhz);
+        if (g_nvml.get_clock && g_nvml.get_clock(g_nvml.dev, 0, &uval) == 0) {
+            pos = append_sens_tracked(buf, cap, pos, 6, "NVIDIA NVML", "GPU Clock", "MHz", (double)uval);
         }
-        pos = append_sens_line(buf, cap, pos, 7, "Windows OS", "Total CPU Usage", "%", win_cpu, win_cpu, win_cpu);
-        pos = append_sens_line(buf, cap, pos, 7, "Windows OS", "Physical Memory Load", "%", ram_load, ram_load, ram_load);
-        if (has_gpu_util) {
-            pos = append_sens_line(buf, cap, pos, 7, "Windows PDH", "GPU D3D Usage", "%", pdh_gpu_util, pdh_gpu_util, pdh_gpu_util);
+        NvmlUtil nu = {0, 0};
+        if (g_nvml.get_util && g_nvml.get_util(g_nvml.dev, &nu) == 0) {
+            pos = append_sens_tracked(buf, cap, pos, 7, "NVIDIA NVML", "GPU Core Load", "%", (double)nu.gpu);
         }
-        if (has_disk_time) {
-            pos = append_sens_line(buf, cap, pos, 7, "Windows PDH", "Total Activity", "%", pdh_disk_time, pdh_disk_time, pdh_disk_time);
-        }
-        if (has_disk_r) {
-            double r_mbs = pdh_disk_r / (1024.0 * 1024.0);
-            pos = append_sens_line(buf, cap, pos, 8, "Windows PDH", "Read Rate", "MB/s", r_mbs, r_mbs, r_mbs);
-        }
-        if (has_disk_w) {
-            double w_mbs = pdh_disk_w / (1024.0 * 1024.0);
-            pos = append_sens_line(buf, cap, pos, 8, "Windows PDH", "Write Rate", "MB/s", w_mbs, w_mbs, w_mbs);
-        }
-        if (bat_pct >= 0) {
-            pos = append_sens_line(buf, cap, pos, 8, "Windows Power", "Charge Level", "%", (double)bat_pct, (double)bat_pct, (double)bat_pct);
-        }
+    }
+
+    if (has_cpu_perf && g_pdh.base_mhz > 0) {
+        double eff_mhz = (double)g_pdh.base_mhz * (pdh_cpu_perf / 100.0);
+        pos = append_sens_tracked(buf, cap, pos, 6, "Windows PDH", "CPU Effective Clock", "MHz", eff_mhz);
+    }
+    pos = append_sens_tracked(buf, cap, pos, 7, "Windows OS", "Total CPU Usage", "%", win_cpu);
+    pos = append_sens_tracked(buf, cap, pos, 7, "Windows OS", "Physical Memory Load", "%", ram_load);
+    if (has_gpu_util) {
+        pos = append_sens_tracked(buf, cap, pos, 7, "Windows PDH", "GPU D3D Usage", "%", pdh_gpu_util);
+    }
+    if (has_disk_time) {
+        pos = append_sens_tracked(buf, cap, pos, 7, "Windows PDH", "Total Activity", "%", pdh_disk_time);
+    }
+    if (has_disk_r) {
+        pos = append_sens_tracked(buf, cap, pos, 8, "Windows PDH", "Read Rate", "MB/s", pdh_disk_r / (1024.0 * 1024.0));
+    }
+    if (has_disk_w) {
+        pos = append_sens_tracked(buf, cap, pos, 8, "Windows PDH", "Write Rate", "MB/s", pdh_disk_w / (1024.0 * 1024.0));
+    }
+    if (bat_pct >= 0) {
+        pos = append_sens_tracked(buf, cap, pos, 8, "Windows Power", "Charge Level", "%", (double)bat_pct);
     }
     return (uint64_t)pos;
 }
@@ -2995,247 +3402,242 @@ void hw_stress_audio_cleanup(void) {
 }
 
 /* =========================================================================
- * HWiNFO64 Auto-Detect & Launch Before App Startup
+ * PawnIO Ring-0 Status & Admin Relaunch (Replaces HWiNFO64)
  * ========================================================================= */
 
-static int hwinfo_sm2_available(void) {
-    HANDLE h = OpenFileMappingA(FILE_MAP_READ, FALSE, "Global\\HWiNFO_SENS_SM2");
-    if (h) {
-        CloseHandle(h);
-        return 1;
-    }
-    return 0;
-}
+uint64_t hw_stress_init_pawnio(int32_t force_retry, uint8_t *buf, size_t cap) {
+    init_pawnio_engine(force_retry ? 1 : 0);
 
-static int hwinfo_process_running(void) {
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap == INVALID_HANDLE_VALUE) return 0;
-    PROCESSENTRY32W pe;
-    ZeroMemory(&pe, sizeof(pe));
-    pe.dwSize = sizeof(pe);
-    int found = 0;
-    if (Process32FirstW(snap, &pe)) {
-        do {
-            if (_wcsicmp(pe.szExeFile, L"HWiNFO64.EXE") == 0 || _wcsicmp(pe.szExeFile, L"HWiNFO32.EXE") == 0) {
-                found = 1;
-                break;
-            }
-        } while (Process32NextW(snap, &pe));
-    }
-    CloseHandle(snap);
-    return found;
-}
-
-static int file_exists_a(const char *path) {
-    if (!path || !path[0]) return 0;
-    DWORD attr = GetFileAttributesA(path);
-    return (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0) ? 1 : 0;
-}
-
-static int find_hwinfo_exe(char *out_path, size_t out_sz) {
-    const char *fixed_paths[] = {
-        "C:\\Program Files\\HWiNFO64\\HWiNFO64.EXE",
-        "C:\\Program Files (x86)\\HWiNFO64\\HWiNFO64.EXE",
-        "C:\\HWiNFO64\\HWiNFO64.EXE",
-        "C:\\Program Files\\HWiNFO\\HWiNFO64.EXE",
-        NULL
-    };
-    for (int i = 0; fixed_paths[i]; i++) {
-        if (file_exists_a(fixed_paths[i])) {
-            snprintf(out_path, out_sz, "%s", fixed_paths[i]);
-            return 1;
-        }
-    }
-
-    char env_local[256] = "";
-    if (GetEnvironmentVariableA("LOCALAPPDATA", env_local, sizeof(env_local)) > 0) {
-        char cand[512];
-        snprintf(cand, sizeof(cand), "%s\\Programs\\HWiNFO64\\HWiNFO64.EXE", env_local);
-        if (file_exists_a(cand)) {
-            snprintf(out_path, out_sz, "%s", cand);
-            return 1;
-        }
-    }
-
-    /* Check Windows Uninstall registry keys for HWiNFO */
-    const char *reg_roots[] = {
-        "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
-        "SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
-        NULL
-    };
-    HKEY hives[2] = { HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER };
-    for (int hi = 0; hi < 2; hi++) {
-        for (int ri = 0; reg_roots[ri]; ri++) {
-            HKEY hk = NULL;
-            if (RegOpenKeyExA(hives[hi], reg_roots[ri], 0, KEY_READ, &hk) != ERROR_SUCCESS) continue;
-            char sub[256];
-            DWORD idx = 0;
-            while (1) {
-                DWORD sub_sz = sizeof(sub);
-                if (RegEnumKeyExA(hk, idx++, sub, &sub_sz, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) break;
-                HKEY sk = NULL;
-                if (RegOpenKeyExA(hk, sub, 0, KEY_READ, &sk) != ERROR_SUCCESS) continue;
-                char disp[256] = "";
-                DWORD dt = 0, dsz = sizeof(disp);
-                if (RegQueryValueExA(sk, "DisplayName", NULL, &dt, (LPBYTE)disp, &dsz) == ERROR_SUCCESS &&
-                    strstr(disp, "HWiNFO") != NULL) {
-                    char loc[512] = "";
-                    DWORD lsz = sizeof(loc);
-                    if (RegQueryValueExA(sk, "InstallLocation", NULL, &dt, (LPBYTE)loc, &lsz) == ERROR_SUCCESS && loc[0]) {
-                        char cand[600];
-                        size_t ll = strlen(loc);
-                        if (loc[ll - 1] == '\\') snprintf(cand, sizeof(cand), "%sHWiNFO64.EXE", loc);
-                        else snprintf(cand, sizeof(cand), "%s\\HWiNFO64.EXE", loc);
-                        if (file_exists_a(cand)) {
-                            snprintf(out_path, out_sz, "%s", cand);
-                            RegCloseKey(sk);
-                            RegCloseKey(hk);
-                            return 1;
-                        }
-                    }
-                    char icon[512] = "";
-                    DWORD isz = sizeof(icon);
-                    if (RegQueryValueExA(sk, "DisplayIcon", NULL, &dt, (LPBYTE)icon, &isz) == ERROR_SUCCESS && icon[0]) {
-                        char *comma = strchr(icon, ',');
-                        if (comma) *comma = '\0';
-                        if (file_exists_a(icon)) {
-                            snprintf(out_path, out_sz, "%s", icon);
-                            RegCloseKey(sk);
-                            RegCloseKey(hk);
-                            return 1;
-                        }
-                    }
-                }
-                RegCloseKey(sk);
-            }
-            RegCloseKey(hk);
-        }
-    }
-    return 0;
-}
-
-static BOOL CALLBACK minimize_hwinfo_win_cb(HWND hwnd, LPARAM lp) {
-    DWORD target_pid = (DWORD)lp;
-    DWORD pid = 0;
-    GetWindowThreadProcessId(hwnd, &pid);
-    if (pid == target_pid && IsWindowVisible(hwnd)) {
-        char title[256] = "";
-        GetWindowTextA(hwnd, title, (int)sizeof(title));
-        /* Minimize Sensors window or main HWiNFO window, never a small modal/dialog */
-        if (strstr(title, "Sensor") != NULL || hwinfo_sm2_available()) {
-            ShowWindow(hwnd, SW_MINIMIZE);
-        }
-    }
-    return TRUE;
-}
-
-static void minimize_all_hwinfo_windows(void) {
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap == INVALID_HANDLE_VALUE) return;
-    PROCESSENTRY32W pe;
-    ZeroMemory(&pe, sizeof(pe));
-    pe.dwSize = sizeof(pe);
-    if (Process32FirstW(snap, &pe)) {
-        do {
-            if (_wcsicmp(pe.szExeFile, L"HWiNFO64.EXE") == 0 || _wcsicmp(pe.szExeFile, L"HWiNFO32.EXE") == 0) {
-                EnumWindows(minimize_hwinfo_win_cb, (LPARAM)pe.th32ProcessID);
-            }
-        } while (Process32NextW(snap, &pe));
-    }
-    CloseHandle(snap);
-}
-
-static void configure_hwinfo_sensors_bg_prefs(const char *exe_path) {
-    /* Best-effort: ensure Sensors-only, Shared Memory (SM2), and start-minimized flags */
-    HKEY hk = NULL;
-    if (RegCreateKeyExA(HKEY_CURRENT_USER, "Software\\HWiNFO64\\Settings", 0, NULL, 0, KEY_SET_VALUE, NULL, &hk, NULL) == ERROR_SUCCESS && hk) {
-        DWORD one = 1u;
-        (void)RegSetValueExA(hk, "SensorsOnly", 0, REG_DWORD, (const BYTE *)&one, sizeof(one));
-        (void)RegSetValueExA(hk, "SensorsSM", 0, REG_DWORD, (const BYTE *)&one, sizeof(one));
-        (void)RegSetValueExA(hk, "MinimizeSensorsOnStart", 0, REG_DWORD, (const BYTE *)&one, sizeof(one));
-        (void)RegSetValueExA(hk, "MinimizeMainOnStart", 0, REG_DWORD, (const BYTE *)&one, sizeof(one));
-        RegCloseKey(hk);
-    }
-    if (exe_path && exe_path[0]) {
-        char ini_path[560];
-        snprintf(ini_path, sizeof(ini_path), "%s", exe_path);
-        char *slash = strrchr(ini_path, '\\');
-        if (slash) {
-            snprintf(slash + 1, sizeof(ini_path) - (size_t)(slash + 1 - ini_path), "HWiNFO64.INI");
-            (void)WritePrivateProfileStringA("Settings", "SensorsOnly", "1", ini_path);
-            (void)WritePrivateProfileStringA("Settings", "SensorsSM", "1", ini_path);
-            (void)WritePrivateProfileStringA("Settings", "MinimizeSensorsOnStart", "1", ini_path);
-            (void)WritePrivateProfileStringA("Settings", "MinimizeMainOnStart", "1", ini_path);
-        }
-    }
-}
-
-uint64_t hw_stress_ensure_hwinfo(int32_t auto_launch, uint8_t *buf, size_t cap) {
-    char exe_path[512] = "";
-    int installed = find_hwinfo_exe(exe_path, sizeof(exe_path));
-
-    if (hwinfo_sm2_available()) {
-        char tmp[768];
-        snprintf(tmp, sizeof(tmp),
-            "status=connected\ninstalled=1\npath=%s\nmsg=HWiNFO64 Sensors & Shared Memory (SM2) connected.\n",
-            exe_path);
-        return (uint64_t)append_str(buf, cap, 0, tmp);
-    }
-
-    if (!installed) {
-        char tmp[512];
-        snprintf(tmp, sizeof(tmp),
-            "status=not_found\ninstalled=0\npath=\nmsg=WARNING: HWiNFO64 is not installed or could not be found on this PC. Install HWiNFO64 (hwinfo.com) and enable Shared Memory Support for full CPU core temps, package power, and fan RPM.\n");
-        return (uint64_t)append_str(buf, cap, 0, tmp);
-    }
-
-    int running = hwinfo_process_running();
-    if (!running && auto_launch) {
-        configure_hwinfo_sensors_bg_prefs(exe_path);
-
-        char dir[512];
-        snprintf(dir, sizeof(dir), "%s", exe_path);
-        char *slash = strrchr(dir, '\\');
-        if (slash) *slash = '\0';
-
-        WCHAR w_exe[512], w_dir[512];
-        MultiByteToWideChar(CP_UTF8, 0, exe_path, -1, w_exe, 512);
-        MultiByteToWideChar(CP_UTF8, 0, dir, -1, w_dir, 512);
-        /* Launch HWiNFO64 without CLI args (CLI flags are Pro-only); Sensors-only & minimized are configured via INI/registry + window minimize */
-        HINSTANCE r = ShellExecuteW(NULL, L"open", w_exe, NULL, w_dir, SW_SHOWMINNOACTIVE);
-        if ((intptr_t)r > 32) {
-            /* Wait up to 4.5 seconds for Shared Memory SM2 to initialize while keeping it minimized in background */
-            for (int w = 0; w < 18; w++) {
-                Sleep(250);
-                minimize_all_hwinfo_windows();
-                if (hwinfo_sm2_available()) {
-                    Sleep(150);
-                    minimize_all_hwinfo_windows();
-                    char tmp[768];
-                    snprintf(tmp, sizeof(tmp),
-                        "status=connected\ninstalled=1\npath=%s\nmsg=HWiNFO64 Sensors auto-started in background and Shared Memory (SM2) connected.\n",
-                        exe_path);
-                    return (uint64_t)append_str(buf, cap, 0, tmp);
-                }
-            }
-            char tmp[768];
-            snprintf(tmp, sizeof(tmp),
-                "status=no_sm2\ninstalled=1\npath=%s\nmsg=WARNING: HWiNFO64 was started in background (%s), but Shared Memory (SM2) is not active yet. Accept any UAC prompt and verify Sensors -> Settings -> Shared Memory Support is checked.\n",
-                exe_path, exe_path);
-            return (uint64_t)append_str(buf, cap, 0, tmp);
-        } else {
-            char tmp[768];
-            snprintf(tmp, sizeof(tmp),
-                "status=launch_failed\ninstalled=1\npath=%s\nmsg=WARNING: Found HWiNFO64 at %s, but auto-launch was blocked or cancelled. Launch HWiNFO64 Sensors manually.\n",
-                exe_path, exe_path);
-            return (uint64_t)append_str(buf, cap, 0, tmp);
-        }
-    }
+    char mods[128] = "";
+    if (g_pio.h_intel) strncat(mods, "IntelMSR ", sizeof(mods) - strlen(mods) - 1);
+    if (g_pio.h_pch)   strncat(mods, "IntelPCH ", sizeof(mods) - strlen(mods) - 1);
+    if (g_pio.h_amd)   strncat(mods, "AMDFamily17 ", sizeof(mods) - strlen(mods) - 1);
+    if (g_pio.h_dell)  strncat(mods, "DellSMM ", sizeof(mods) - strlen(mods) - 1);
+    trim_spaces(mods);
 
     char tmp[768];
-    snprintf(tmp, sizeof(tmp),
-        "status=no_sm2\ninstalled=1\npath=%s\nmsg=WARNING: HWiNFO64 is running, but Shared Memory (SM2) is not active. Open HWiNFO64 Sensors window and enable Settings -> General -> Shared Memory Support.\n",
-        exe_path);
+    if (g_pio.status_code == 1) {
+        snprintf(tmp, sizeof(tmp),
+            "status=connected\ninstalled=1\npath=%s\nmsg=PawnIO Ring-0 v%u.%u.%u active (%s) — direct hardware MSR/SMM telemetry.\n",
+            g_pio.dll_path,
+            (unsigned)((g_pio.version >> 16) & 0xFFu),
+            (unsigned)((g_pio.version >> 8) & 0xFFu),
+            (unsigned)(g_pio.version & 0xFFu),
+            mods[0] ? mods : "Core");
+    } else if (g_pio.status_code == 2) {
+        snprintf(tmp, sizeof(tmp),
+            "status=needs_admin\ninstalled=1\npath=%s\nmsg=PawnIO driver v%u.%u.%u is installed, but Administrator privileges are required for Ring-0 CPU temps, VIDs, RAPL watts, and fan RPM. Click 'Restart as Admin'.\n",
+            g_pio.dll_path,
+            (unsigned)((g_pio.version >> 16) & 0xFFu),
+            (unsigned)((g_pio.version >> 8) & 0xFFu),
+            (unsigned)(g_pio.version & 0xFFu));
+    } else if (g_pio.status_code == 0) {
+        snprintf(tmp, sizeof(tmp),
+            "status=not_found\ninstalled=0\npath=\nmsg=PawnIO driver not found. Install the signed PawnIO driver from pawnio.eu for direct Ring-0 CPU core temps, RAPL watts, and Dell fan RPM (using Windows native sensors meanwhile).\n");
+    } else {
+        snprintf(tmp, sizeof(tmp),
+            "status=error\ninstalled=1\npath=%s\nmsg=PawnIO driver returned HRESULT 0x%08lX. Ensure the PawnIO service is running and launch as Administrator.\n",
+            g_pio.dll_path, (unsigned long)g_pio.last_hr);
+    }
+    return (uint64_t)append_str(buf, cap, 0, tmp);
+}
+
+int32_t hw_stress_relaunch_admin(void) {
+    WCHAR exe_path[MAX_PATH];
+    DWORD n = GetModuleFileNameW(NULL, exe_path, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return -1;
+    WCHAR dir[MAX_PATH];
+    wcscpy(dir, exe_path);
+    WCHAR *sl = wcsrchr(dir, L'\\');
+    if (sl) *sl = L'\0';
+    HINSTANCE r = ShellExecuteW(NULL, L"runas", exe_path, NULL, dir, SW_SHOWNORMAL);
+    return ((intptr_t)r > 32) ? 0 : -1;
+}
+
+typedef HRESULT (STDAPICALLTYPE *URLDownloadToFileW_fn)(void *, LPCWSTR, LPCWSTR, DWORD, void *);
+
+typedef struct {
+    CRITICAL_SECTION lock;
+    int lock_init;
+    volatile LONG running;
+    volatile LONG done;
+    volatile LONG ok;
+    char msg[512];
+} PawnIoInstallState;
+
+static PawnIoInstallState g_pio_inst = {0};
+
+static void pio_inst_ensure_lock(void) {
+    if (!g_pio_inst.lock_init) {
+        InitializeCriticalSection(&g_pio_inst.lock);
+        g_pio_inst.lock_init = 1;
+    }
+}
+
+static void pio_inst_set_msg(const char *s) {
+    pio_inst_ensure_lock();
+    EnterCriticalSection(&g_pio_inst.lock);
+    snprintf(g_pio_inst.msg, sizeof(g_pio_inst.msg), "%s", s ? s : "");
+    LeaveCriticalSection(&g_pio_inst.lock);
+}
+
+static DWORD WINAPI pio_install_worker(LPVOID arg) {
+    (void)arg;
+    WCHAR setup_path[MAX_PATH] = L"";
+    int downloaded_temp = 0;
+
+    /* 1. Prefer bundled PawnIO_setup.exe next to stress_suite.exe (supports offline USB use) */
+    WCHAR exe_path[MAX_PATH] = L"";
+    DWORD elen = GetModuleFileNameW(NULL, exe_path, MAX_PATH);
+    if (elen > 0 && elen < MAX_PATH) {
+        WCHAR *sl = wcsrchr(exe_path, L'\\');
+        if (sl) {
+            *(sl + 1) = L'\0';
+            WCHAR cand[MAX_PATH];
+            _snwprintf(cand, MAX_PATH, L"%sPawnIO_setup.exe", exe_path);
+            DWORD attr = GetFileAttributesW(cand);
+            if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+                wcscpy(setup_path, cand);
+            }
+        }
+    }
+
+    /* 2. Otherwise download official signed PawnIO_setup.exe from GitHub Releases into %TEMP% */
+    if (setup_path[0] == L'\0') {
+        pio_inst_set_msg("Downloading official signed PawnIO_setup.exe from GitHub...");
+        WCHAR tmp_dir[MAX_PATH] = L"";
+        if (GetTempPathW(MAX_PATH, tmp_dir) == 0) {
+            pio_inst_set_msg("Failed to locate Windows TEMP folder for PawnIO download.");
+            InterlockedExchange(&g_pio_inst.ok, 0);
+            InterlockedExchange(&g_pio_inst.done, 1);
+            InterlockedExchange(&g_pio_inst.running, 0);
+            return 0;
+        }
+        _snwprintf(setup_path, MAX_PATH, L"%sPawnIO_setup.exe", tmp_dir);
+        DeleteFileW(setup_path);
+
+        HMODULE h_urlmon = LoadLibraryA("urlmon.dll");
+        URLDownloadToFileW_fn dl_fn = h_urlmon ? (URLDownloadToFileW_fn)GetProcAddress(h_urlmon, "URLDownloadToFileW") : NULL;
+        if (!dl_fn) {
+            if (h_urlmon) FreeLibrary(h_urlmon);
+            pio_inst_set_msg("Could not load urlmon.dll — download manually from pawnio.eu.");
+            InterlockedExchange(&g_pio_inst.ok, 0);
+            InterlockedExchange(&g_pio_inst.done, 1);
+            InterlockedExchange(&g_pio_inst.running, 0);
+            return 0;
+        }
+
+        const WCHAR *url = L"https://github.com/namazso/PawnIO.Setup/releases/latest/download/PawnIO_setup.exe";
+        HRESULT hr = dl_fn(NULL, url, setup_path, 0, NULL);
+        FreeLibrary(h_urlmon);
+
+        WIN32_FILE_ATTRIBUTE_DATA fad;
+        if (FAILED(hr) || !GetFileAttributesExW(setup_path, GetFileExInfoStandard, &fad) || fad.nFileSizeLow < 500000u) {
+            DeleteFileW(setup_path);
+            char em[256];
+            snprintf(em, sizeof(em), "Download failed (0x%08lX). Check internet or download from pawnio.eu.", (unsigned long)hr);
+            pio_inst_set_msg(em);
+            InterlockedExchange(&g_pio_inst.ok, 0);
+            InterlockedExchange(&g_pio_inst.done, 1);
+            InterlockedExchange(&g_pio_inst.running, 0);
+            return 0;
+        }
+        downloaded_temp = 1;
+    }
+
+    /* 3. Execute official installer silently: PawnIO_setup.exe -install -silent */
+    pio_inst_set_msg("Installing PawnIO Ring-0 driver silently...");
+    WCHAR cmd[MAX_PATH + 64];
+    _snwprintf(cmd, MAX_PATH + 64, L"\"%s\" -install -silent", setup_path);
+
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&si, sizeof(si));
+    ZeroMemory(&pi, sizeof(pi));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+
+    BOOL started = CreateProcessW(setup_path, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
+    if (!started) {
+        DWORD err = GetLastError();
+        if (downloaded_temp) DeleteFileW(setup_path);
+        char em[256];
+        snprintf(em, sizeof(em), "Failed to launch PawnIO_setup.exe (Win32 error %lu). Ensure app is running as Administrator.", (unsigned long)err);
+        pio_inst_set_msg(em);
+        InterlockedExchange(&g_pio_inst.ok, 0);
+        InterlockedExchange(&g_pio_inst.done, 1);
+        InterlockedExchange(&g_pio_inst.running, 0);
+        return 0;
+    }
+
+    DWORD wr = WaitForSingleObject(pi.hProcess, 60000);
+    DWORD exit_code = 1;
+    if (wr == WAIT_OBJECT_0) {
+        GetExitCodeProcess(pi.hProcess, &exit_code);
+    } else {
+        TerminateProcess(pi.hProcess, 1);
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    if (downloaded_temp) DeleteFileW(setup_path);
+
+    if (wr != WAIT_OBJECT_0 || exit_code != 0) {
+        char em[256];
+        snprintf(em, sizeof(em), "PawnIO installer returned code %lu. You can also run PawnIO_setup.exe manually from pawnio.eu.", (unsigned long)exit_code);
+        pio_inst_set_msg(em);
+        InterlockedExchange(&g_pio_inst.ok, 0);
+        InterlockedExchange(&g_pio_inst.done, 1);
+        InterlockedExchange(&g_pio_inst.running, 0);
+        return 0;
+    }
+
+    /* 4. Re-initialize PawnIO Ring-0 engine live (no app restart needed) */
+    Sleep(400);
+    init_pawnio_engine(1);
+    if (g_pio.status_code == 1) {
+        pio_inst_set_msg("PawnIO Ring-0 installed and connected! Live hardware MSR/SMM telemetry is now active.");
+        InterlockedExchange(&g_pio_inst.ok, 1);
+    } else if (g_pio.status_code == 2) {
+        pio_inst_set_msg("PawnIO installed! Restart Blood Stress Suite as Administrator to connect.");
+        InterlockedExchange(&g_pio_inst.ok, 1);
+    } else {
+        pio_inst_set_msg("PawnIO installer finished, but driver is not active yet — click Re-Check or restart.");
+        InterlockedExchange(&g_pio_inst.ok, 0);
+    }
+    InterlockedExchange(&g_pio_inst.done, 1);
+    InterlockedExchange(&g_pio_inst.running, 0);
+    return 0;
+}
+
+int32_t hw_stress_install_pawnio_start(void) {
+    pio_inst_ensure_lock();
+    if (InterlockedCompareExchange(&g_pio_inst.running, 1, 0) != 0) return 0;
+    InterlockedExchange(&g_pio_inst.done, 0);
+    InterlockedExchange(&g_pio_inst.ok, 0);
+    pio_inst_set_msg("Preparing PawnIO driver installation...");
+    HANDLE th = CreateThread(NULL, 0, pio_install_worker, NULL, 0, NULL);
+    if (!th) {
+        InterlockedExchange(&g_pio_inst.running, 0);
+        InterlockedExchange(&g_pio_inst.done, 1);
+        pio_inst_set_msg("Failed to start background installer thread.");
+        return -1;
+    }
+    CloseHandle(th);
+    return 0;
+}
+
+uint64_t hw_stress_install_pawnio_poll(uint8_t *buf, size_t cap) {
+    pio_inst_ensure_lock();
+    LONG run = InterlockedCompareExchange(&g_pio_inst.running, 0, 0);
+    LONG dn  = InterlockedCompareExchange(&g_pio_inst.done, 0, 0);
+    LONG ok  = InterlockedCompareExchange(&g_pio_inst.ok, 0, 0);
+    char msg[512];
+    EnterCriticalSection(&g_pio_inst.lock);
+    snprintf(msg, sizeof(msg), "%s", g_pio_inst.msg);
+    LeaveCriticalSection(&g_pio_inst.lock);
+    char tmp[640];
+    snprintf(tmp, sizeof(tmp), "running=%ld\ndone=%ld\nok=%ld\nmsg=%s\n", run, dn, ok, msg);
     return (uint64_t)append_str(buf, cap, 0, tmp);
 }
 

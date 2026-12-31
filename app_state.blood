@@ -58,8 +58,11 @@ pub enum Msg {
     SpkSetFreq { hz: i32 }
     SpkNativeVolStep { delta: i32 }
     SpkNativeToggleMute
-    RetryHwinfo
-    DismissHwinfoWarn
+    RetryPawnIo
+    InstallPawnIo
+    RelaunchAdmin
+    OpenPawnIoSite
+    DismissPawnIoWarn
     SetCpuBoostMode { mode: i32 }
     ResetThermalDiag
     ExportReport { scope: ReportScope }
@@ -136,9 +139,10 @@ pub struct AppState {
     pub oem_match: OemMatchResult = OemMatchResult {}
     pub oem_catalog_source: str = "Built-in"
 
-    // HWiNFO64 startup auto-launch status & warning
-    pub hwinfo_launch: HwinfoLaunchInfo = HwinfoLaunchInfo {}
-    pub hwinfo_warn_dismissed: bool = false
+    // PawnIO Ring-0 native telemetry driver status & warning banner
+    pub pawnio: PawnIoInfo = PawnIoInfo {}
+    pub pawnio_warn_dismissed: bool = false
+    pub pawnio_installing: bool = false
 
     // Live Thermal Spike & Core-to-Core Spread Diagnosis + Windows CPU Boost Mode
     pub thermal_diag: ThermalSpikeDiag = ThermalSpikeDiag {}
@@ -201,8 +205,8 @@ pub fn refresh_oem_match(mut st: AppState) {
 }
 
 pub fn init_app_state() -> AppState needs { HwNative, std.sys.Fs } {
-    // Auto-open HWiNFO64 Sensors BEFORE the GUI window initializes
-    let hwinfo_launch = ensure_hwinfo_started(true)
+    // Initialize PawnIO Ring-0 native hardware driver (IntelMSR, DellSMM, AMD, IntelPCH)
+    let pawnio = init_pawnio_status(false)
     let paths = query_runtime_paths()
     let specs = query_system_specs()
     let battery = query_battery_info()
@@ -218,7 +222,7 @@ pub fn init_app_state() -> AppState needs { HwNative, std.sys.Fs } {
         battery_live
         latest: sample
         diag
-        hwinfo_launch
+        pawnio
         cpu_boost_mode
         oem_catalog
         oem_match
@@ -302,7 +306,7 @@ pub fn push_live_sample(mut st: AppState, record_for_report: bool) {
             t_sec: s.t_sec
             ts: s.ts.clone()
             phase: s.phase.clone()
-            hwinfo_ok: s.hwinfo_ok
+            ring0_ok: s.ring0_ok
             cpu_temp: s.cpu_temp
             has_cpu_temp: s.has_cpu_temp
             cpu_temp_is_acpi: s.cpu_temp_is_acpi
@@ -744,13 +748,33 @@ pub fn handle_tick(mut st: AppState, dt_sec: f64) needs { HwNative } {
         st.sample_acc_sec = 0.0
         let t_val = if st.running { st.suite_elapsed_sec } else { st.tick_counter.to_f64() }
         st.latest = poll_telemetry_sample(t_val, phase_name)
-        if st.latest.hwinfo_ok {
-            st.hwinfo_launch.status = .Connected
+        if st.latest.ring0_ok {
+            st.pawnio.status = .Connected
         }
         st.battery_live = poll_battery_live(st.battery.full_charge_mwh)
         push_live_sample(mut st, st.running)
         if st.bat_test.running {
             step_battery_test(mut st)
+        }
+        if st.pawnio_installing {
+            let ip = poll_pawnio_install()
+            if !ip.message.is_empty() {
+                st.pawnio.message = ip.message.clone()
+                st.status_line = ip.message
+            }
+            if !ip.running && ip.done {
+                st.pawnio_installing = false
+                let fresh = init_pawnio_status(true)
+                if fresh.status is .Connected {
+                    st.pawnio = fresh
+                } else if !ip.ok {
+                    st.pawnio.status = fresh.status
+                    st.pawnio.installed = fresh.installed
+                } else {
+                    st.pawnio = fresh
+                }
+                st.latest = poll_telemetry_sample(t_val, phase_name)
+            }
         }
     }
 

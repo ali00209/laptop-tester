@@ -46,18 +46,21 @@ priv fn draw_kv_row(mut v: ui.View<Msg>, key: str, k: str, val: str) {
     }
 }
 
-priv fn draw_hwinfo_warning_banner(s: AppState, mut v: ui.View<Msg>) {
-    if s.latest.hwinfo_ok || (s.hwinfo_launch.status is .Connected) || s.hwinfo_warn_dismissed {
+priv fn draw_pawnio_warning_banner(s: AppState, mut v: ui.View<Msg>) {
+    if s.latest.ring0_ok || (s.pawnio.status is .Connected) || s.pawnio_warn_dismissed {
         return
     }
-    let is_missing = s.hwinfo_launch.status is .NotFound
+    let is_missing = s.pawnio.status is .NotFound
+    let needs_admin = s.pawnio.status is .NeedsAdmin
     let bg = if is_missing { p_red_bg() } else { p_amber_bg() }
     let border = if is_missing { p_red() } else { p_amber() }
     let fg = if is_missing { p_red_fg() } else { p_amber_fg() }
     let title = if is_missing {
-        "HWiNFO64 NOT FOUND / NOT INSTALLED"
+        "PAWNIO RING-0 DRIVER NOT INSTALLED"
+    } else if needs_admin {
+        "PAWNIO RING-0 REQUIRES ADMINISTRATOR PRIVILEGES"
     } else {
-        "HWiNFO64 SHARED MEMORY (SM2) NOT ACTIVE"
+        "PAWNIO RING-0 DRIVER NOT ACTIVE"
     }
 
     let box_st = v.style(ui.Style {
@@ -67,7 +70,7 @@ priv fn draw_hwinfo_warning_banner(s: AppState, mut v: ui.View<Msg>) {
         radius: 0.0
         opacity: 1.0
     })
-    v.row("hw_warn", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: box_st }) { mut v =>
+    v.row("pio_warn", ui.Box { w: .Fill, h: .Hug, gap: 0.0, style: box_st }) { mut v =>
         let bar_st = v.style(ui.Style { bg: .Some(border), radius: 0.0, opacity: 1.0 })
         v.rect("bar", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fill, style: bar_st })
         let pad_st = v.style(ui.Style { pad: ui.Insets.xy(12.0, 9.0), radius: 0.0, opacity: 1.0 })
@@ -76,11 +79,20 @@ priv fn draw_hwinfo_warning_banner(s: AppState, mut v: ui.View<Msg>) {
                 let t_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(fg), opacity: 1.0 })
                 let m_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(p_text()), opacity: 1.0 })
                 v.text("t", title, t_st)
-                v.text("m", s.hwinfo_launch.message, m_st)
+                v.text("m", s.pawnio.message, m_st)
             }
             v.row("btns", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-                sharp_button(mut v, "hw_retry", if is_missing { "Re-Check HWiNFO64" } else { "Launch / Retry" }, SharpBtnSpec { kind: .Primary, state: .Enabled, size: .Sm, icon: "arrow.clockwise" }, Msg.RetryHwinfo)
-                sharp_button(mut v, "hw_dim", "Dismiss", SharpBtnSpec { kind: .Secondary, state: .Enabled, size: .Sm, icon: "xmark" }, Msg.DismissHwinfoWarn)
+                if is_missing {
+                    let inst_lbl = if s.pawnio_installing { "Installing PawnIO..." } else { "Install PawnIO" }
+                    let inst_st: SharpBtnState = if s.pawnio_installing { .Disabled } else { .Enabled }
+                    sharp_button(mut v, "pio_inst", inst_lbl, SharpBtnSpec { kind: .Primary, state: inst_st, size: .Sm, icon: "square.and.arrow.down" }, Msg.InstallPawnIo)
+                    sharp_button(mut v, "pio_dl", "pawnio.eu", SharpBtnSpec { kind: .Secondary, state: .Enabled, size: .Sm, icon: "arrow.up.right.square" }, Msg.OpenPawnIoSite)
+                    sharp_button(mut v, "pio_retry", "Re-Check", SharpBtnSpec { kind: .Secondary, state: inst_st, size: .Sm, icon: "arrow.clockwise" }, Msg.RetryPawnIo)
+                } else {
+                    sharp_button(mut v, "pio_admin", "Restart as Admin", SharpBtnSpec { kind: .Primary, state: .Enabled, size: .Sm, icon: "shield" }, Msg.RelaunchAdmin)
+                    sharp_button(mut v, "pio_retry", "Re-Check", SharpBtnSpec { kind: .Secondary, state: .Enabled, size: .Sm, icon: "arrow.clockwise" }, Msg.RetryPawnIo)
+                }
+                sharp_button(mut v, "pio_dim", "Dismiss", SharpBtnSpec { kind: .Secondary, state: .Enabled, size: .Sm, icon: "xmark" }, Msg.DismissPawnIoWarn)
             }
         }
     }
@@ -315,7 +327,7 @@ priv fn draw_dashboard_tab(s: AppState, mut v: ui.View<Msg>) {
         let fan_det = if s.stat_fan_rpm.count > 0u64 {
             "Peak ${fmt_f64_0(s.stat_fan_rpm.max)} ${s.latest.fan_unit}  |  Avg ${fmt_f64_0(s.stat_fan_rpm.avg)} ${s.latest.fan_unit}"
         } else {
-            "Needs HWiNFO64 SM2 or NVML GPU"
+            "Needs PawnIO (Dell/EC) or NVML GPU"
         }
         draw_kpi_card(mut v, "k_fan", KpiSpec { label: "SYSTEM FAN SPEED", value: fan_val, detail: fan_det, accent: p_sky() })
 
@@ -1108,17 +1120,17 @@ priv fn draw_sensors_tab(s: AppState, mut v: ui.View<Msg>) {
                 Msg.SelectSensorFilter { idx }
             }
             let cnt_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(p_muted()), opacity: 1.0 })
-            let src_lbl = if s.latest.hwinfo_ok { "HWiNFO64 sensors: ${s.latest.sensors.len()}" } else { "Native Windows sensors: ${s.latest.sensors.len()}" }
+            let src_lbl = if s.latest.ring0_ok { "PawnIO Ring-0 + Native sensors: ${s.latest.sensors.len()}" } else { "Native Windows sensors: ${s.latest.sensors.len()}" }
             v.text("cnt", src_lbl, cnt_st)
         }
 
-        if !s.latest.hwinfo_ok {
+        if !s.latest.ring0_ok {
             sharp_callout(
                 mut v,
                 "native_note",
                 .Info,
                 "Native Windows Telemetry Active (PDH + NVMe IOCTL + NVML)",
-                "Streaming live Windows sensors. Launch HWiNFO64 with Shared Memory Support for Intel per-core DTS temps, RAPL watts, and EC fan RPM.",
+                "Streaming live Windows sensors. Run as Administrator with PawnIO installed for direct Ring-0 Intel/AMD per-core DTS temps, VIDs, RAPL watts, and Dell SMM fan RPM.",
             )
         }
 
@@ -1318,12 +1330,14 @@ priv fn draw_sidebar(s: AppState, mut v: ui.View<Msg>) {
             if s.battery_live.present {
                 draw_kv_row(mut v, "m_bat", "Battery", "${fmt_f64_1(s.battery_live.level_pct)}%")
             }
-            if s.latest.hwinfo_ok {
-                sharp_badge(mut v, "sb_hw", "HWiNFO64: SM2 OK", .Ok)
-            } else if s.hwinfo_launch.status is .NotFound {
-                sharp_badge(mut v, "sb_hw", "HWiNFO64: MISSING", .Danger)
+            if s.latest.ring0_ok {
+                sharp_badge(mut v, "sb_hw", "PAWNIO: RING-0 OK", .Ok)
+            } else if s.pawnio.status is .NeedsAdmin {
+                sharp_badge(mut v, "sb_hw", "PAWNIO: NEED ADMIN", .Warn)
+            } else if s.pawnio.status is .NotFound {
+                sharp_badge(mut v, "sb_hw", "PAWNIO: NOT FOUND", .Danger)
             } else {
-                sharp_badge(mut v, "sb_hw", "HWiNFO64: FALLBACK", .Warn)
+                sharp_badge(mut v, "sb_hw", "PAWNIO: FALLBACK", .Warn)
             }
             let errs = total_mem_errors(s)
             if errs > 0 {
@@ -1411,7 +1425,7 @@ priv fn draw_confirm_stress_modal(s: AppState, mut v: ui.View<Msg>) {
                 v.col("meta", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: meta_st }) { mut v =>
                     draw_kv_row(mut v, "cm1", "Phases Scheduled", "${plan.len()} phases")
                     draw_kv_row(mut v, "cm2", "Estimated Duration", "${total_s} seconds")
-                    draw_kv_row(mut v, "cm3", "Telemetry Source", if s.latest.hwinfo_ok { "HWiNFO64 SM2 Connected" } else { "Windows Native Telemetry" })
+                    draw_kv_row(mut v, "cm3", "Telemetry Source", if s.latest.ring0_ok { "PawnIO Ring-0 + Native Windows" } else { "Windows Native Telemetry (PDH/NVMe/NVML)" })
                 }
 
                 sharp_callout(
@@ -1559,7 +1573,7 @@ pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
                 draw_sidebar(s, mut v)
 
                 v.col("main_col", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
-                    draw_hwinfo_warning_banner(s, mut v)
+                    draw_pawnio_warning_banner(s, mut v)
 
                     v.scroll("body_scroll", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
                         match s.active_tab {

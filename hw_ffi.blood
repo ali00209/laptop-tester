@@ -37,7 +37,10 @@ extern service HwNative {
     fn spk_get_native_vol(mut buf: [u8]) -> u64 = "hw_stress_spk_get_native_vol"
     fn spk_set_native_vol(pct: i32, mute_action: i32) -> i32 = "hw_stress_spk_set_native_vol"
     fn audio_cleanup() -> () = "hw_stress_audio_cleanup"
-    fn ensure_hwinfo(auto_launch: i32, mut buf: [u8]) -> u64 = "hw_stress_ensure_hwinfo"
+    fn init_pawnio(force_retry: i32, mut buf: [u8]) -> u64 = "hw_stress_init_pawnio"
+    fn relaunch_admin() -> i32 = "hw_stress_relaunch_admin"
+    fn install_pawnio_start() -> i32 = "hw_stress_install_pawnio_start"
+    fn install_pawnio_poll(mut buf: [u8]) -> u64 = "hw_stress_install_pawnio_poll"
     fn win_configure_titlebar(host: u64, titlebar_h: f32, win_w: f32, action_area_w: f32) -> i32 = "hw_stress_win_configure_titlebar"
     fn win_minimize(host: u64) -> () = "hw_stress_win_minimize"
     fn win_max_restore(host: u64) -> () = "hw_stress_win_max_restore"
@@ -278,7 +281,7 @@ pub fn parse_telemetry_text(raw: str, t_sec: f64, phase: str) -> TelemetrySample
         let parts = trimmed.split("\t")
         if parts.len() == 0u64 { continue }
         if parts[0] == "META" && parts.len() >= 8u64 {
-            sample.hwinfo_ok = (std.num.parse_u64(parts[1]) ?? 0u64) != 0u64
+            sample.ring0_ok = (std.num.parse_u64(parts[1]) ?? 0u64) != 0u64
             sample.cpu_usage = std.num.parse_f64(parts[2]) ?? 0.0
             sample.ram_load = std.num.parse_f64(parts[3]) ?? 0.0
             sample.bat_pct = std.num.parse_i64(parts[5]) ?? -1
@@ -678,28 +681,55 @@ pub fn query_window_state(host: u64) -> (bool, bool) needs { HwNative } {
     ((bits & 1u32) != 0u32, (bits & 2u32) != 0u32)
 }
 
-pub fn ensure_hwinfo_started(auto_launch: bool) -> HwinfoLaunchInfo needs { HwNative } {
+pub fn init_pawnio_status(force_retry: bool) -> PawnIoInfo needs { HwNative } {
     let buf = Vec.filled<u8>(1024u64, 0u8)
-    let n = HwNative.ensure_hwinfo(if auto_launch { 1 } else { 0 }, mut buf.items.slice_mut(0u64, 1024u64))
-    parse_hwinfo_launch_text(bytes_to_str(buf, n))
+    let n = HwNative.init_pawnio(if force_retry { 1 } else { 0 }, mut buf.items.slice_mut(0u64, 1024u64))
+    parse_pawnio_status_text(bytes_to_str(buf, n))
 }
 
-pub fn parse_hwinfo_launch_text(text: str) -> HwinfoLaunchInfo {
+pub fn relaunch_as_admin() -> bool needs { HwNative } {
+    HwNative.relaunch_admin() == 0
+}
+
+pub struct PawnIoInstallPoll {
+    pub running: bool = false
+    pub done: bool = false
+    pub ok: bool = false
+    pub message: str = ""
+}
+
+pub fn start_pawnio_install() -> bool needs { HwNative } {
+    HwNative.install_pawnio_start() == 0
+}
+
+pub fn poll_pawnio_install() -> PawnIoInstallPoll needs { HwNative } {
+    let buf = Vec.filled<u8>(1024u64, 0u8)
+    let n = HwNative.install_pawnio_poll(mut buf.items.slice_mut(0u64, 1024u64))
+    let m = parse_kv(bytes_to_str(buf, n))
+    PawnIoInstallPoll {
+        running: kv_u64(m, "running", 0u64) != 0u64
+        done: kv_u64(m, "done", 0u64) != 0u64
+        ok: kv_u64(m, "ok", 0u64) != 0u64
+        message: kv_str(m, "msg", "")
+    }
+}
+
+pub fn parse_pawnio_status_text(text: str) -> PawnIoInfo {
     let m = parse_kv(text)
     let st_str = kv_str(m, "status", "not_found")
-    let status: HwinfoLaunchStatus = if st_str == "connected" {
+    let status: PawnIoStatus = if st_str == "connected" {
         .Connected
-    } else if st_str == "no_sm2" {
-        .NeedsSm2
-    } else if st_str == "launch_failed" {
-        .LaunchFailed
+    } else if st_str == "needs_admin" {
+        .NeedsAdmin
+    } else if st_str == "error" {
+        .Error
     } else {
         .NotFound
     }
-    HwinfoLaunchInfo {
+    PawnIoInfo {
         status
         installed: kv_u64(m, "installed", 0u64) != 0u64
-        exe_path: kv_str(m, "path", "")
+        dll_path: kv_str(m, "path", "")
         message: kv_str(m, "msg", "")
     }
 }

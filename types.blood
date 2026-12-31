@@ -142,17 +142,17 @@ pub enum SensorFilter {
 }
 
 @derive(Copy, Eq)
-pub enum HwinfoLaunchStatus {
+pub enum PawnIoStatus {
     Connected
-    NeedsSm2
-    LaunchFailed
+    NeedsAdmin
+    Error
     NotFound
 }
 
-pub struct HwinfoLaunchInfo {
-    pub status: HwinfoLaunchStatus = .NotFound
+pub struct PawnIoInfo {
+    pub status: PawnIoStatus = .NotFound
     pub installed: bool = false
-    pub exe_path: str = ""
+    pub dll_path: str = ""
     pub message: str = ""
 }
 
@@ -212,7 +212,7 @@ pub struct TelemetrySample {
     pub t_sec: f64 = 0.0
     pub ts: str = ""
     pub phase: str = "Idle"
-    pub hwinfo_ok: bool = false
+    pub ring0_ok: bool = false
     pub cpu_temp: f64 = 0.0
     pub has_cpu_temp: bool = false
     pub cpu_temp_is_acpi: bool = false
@@ -1303,8 +1303,8 @@ pub fn analyze_thermal_spikes(td: ThermalSpikeDiag, latest: TelemetrySample, boo
         checks.push(VerdictCheck {
             name: "Core Spread (Paste/Mount)"
             grade: .Pending
-            reading: "Needs HWiNFO64 SM2"
-            detail: "Connect HWiNFO64 Shared Memory to measure per-core DTS spread."
+            reading: "Needs PawnIO Ring-0"
+            detail: "Run as Administrator with PawnIO installed to measure per-core DTS spread."
         })
     }
 
@@ -1415,7 +1415,7 @@ pub fn analyze_thermal_spikes(td: ThermalSpikeDiag, latest: TelemetrySample, boo
         )
         VerdictGrade.Pending => (
             "COLLECTING THERMAL SPIKE TELEMETRY...",
-            "Keep HWiNFO64 SM2 active for live per-core DTS spread, peak VID/clock, and low-load spike detection.",
+            "Run as Administrator with PawnIO active for live per-core DTS spread, peak VID/clock, and low-load spike detection.",
         )
     }
 

@@ -41,10 +41,10 @@ test "formatting and stats helpers" {
     assert st.max == 100.0
 }
 
-test "parse_telemetry_text parses META and HWiNFO sensors" {
-    let raw = "META\t1\t42.5\t61.0\t5200\t88\t1\t10:15:30\nSENS\t1\tCPU DTS\tCPU Package\tC\t76.50\t45.00\t98.00\nSENS\t3\tEC\tSystem Fan\tRPM\t4200.00\t0.00\t4900.00\nSENS\t5\tCPU\tCPU Package Power\tW\t38.40\t4.00\t55.00\n"
+test "parse_telemetry_text parses META and PawnIO Ring-0 sensors" {
+    let raw = "META\t1\t42.5\t61.0\t5200\t88\t1\t10:15:30\nSENS\t1\tPawnIO IntelMSR\tCPU Package\tC\t76.50\t45.00\t98.00\nSENS\t3\tPawnIO DellSMM\tCPU Fan 1\tRPM\t4200.00\t0.00\t4900.00\nSENS\t5\tPawnIO IntelMSR\tCPU Package Power\tW\t38.40\t4.00\t55.00\n"
     let smp = parse_telemetry_text(raw, 12.0, "CPU Stress")
-    assert smp.hwinfo_ok
+    assert smp.ring0_ok
     assert smp.has_cpu_temp
     assert smp.cpu_temp == 76.5
     assert smp.has_fan
@@ -56,7 +56,7 @@ test "parse_telemetry_text parses META and HWiNFO sensors" {
 test "parse_telemetry_text handles native Windows PDH, ACPI, NVMe, and NVML rows" {
     let raw = "META\t0\t28.4\t52.0\t7100\t95\t1\t10:20:00\nSENS\t1\tWindows ACPI\tACPI Thermal Zone\tC\t31.50\t31.50\t31.50\nSENS\t1\tWindows Storage\tDrive Temperature\tC\t39.00\t39.00\t39.00\nSENS\t6\tWindows PDH\tCPU Effective Clock\tMHz\t3250.00\t3250.00\t3250.00\nSENS\t7\tWindows PDH\tGPU D3D Usage\t%\t18.50\t18.50\t18.50\nSENS\t8\tWindows PDH\tRead Rate\tMB/s\t145.20\t145.20\t145.20\nSENS\t8\tWindows PDH\tWrite Rate\tMB/s\t62.10\t62.10\t62.10\n"
     let smp = parse_telemetry_text(raw, 4.0, "Idle")
-    assert !smp.hwinfo_ok
+    assert !smp.ring0_ok
     assert smp.has_cpu_temp
     assert smp.cpu_temp_is_acpi
     assert smp.cpu_temp == 31.5
@@ -74,7 +74,7 @@ test "json_escape and html report generation" {
     let specs = SystemSpecs { computer_name: "TEST-BOX", cpu: "Test CPU", cores: 6u64, threads: 12u64, ram_gb: 16.0 }
     let bat = BatteryInfo { present: true, name: "BAT0", health_pct: 85.0, wear_pct: 15.0, design_capacity_mwh: 68000u64, full_charge_mwh: 57800u64, health_grade: "Good" }
     let phases: Vec<PhaseRecord> = [PhaseRecord { name: "CPU Stress", work: .Cpu, start_sec: 0.0, end_sec: 10.0, cpu_mflops: 820.5, completed: true }]
-    let samples: Vec<TelemetrySample> = [TelemetrySample { t_sec: 1.0, ts: "10:00:01", phase: "CPU Stress", hwinfo_ok: true, cpu_temp: 82.0, has_cpu_temp: true, cpu_usage: 99.5, ram_load: 45.0 }]
+    let samples: Vec<TelemetrySample> = [TelemetrySample { t_sec: 1.0, ts: "10:00:01", phase: "CPU Stress", ring0_ok: true, cpu_temp: 82.0, has_cpu_temp: true, cpu_usage: 99.5, ram_load: 45.0 }]
     let bt = BatteryTestSession {
         mode: .Charging
         started_at: "2026-12-28 22:30:00"
@@ -248,21 +248,21 @@ test "diagnostics: dead pixel, refresh poll, keyboard NKRO, and touchpad trackin
     assert mp.wave.len() == 4u64
 }
 
-test "parse_hwinfo_launch_text handles all launch states" {
-    let ok = parse_hwinfo_launch_text("status=connected\ninstalled=1\npath=C:\\Program Files\\HWiNFO64\\HWiNFO64.EXE\nmsg=HWiNFO64 Shared Memory active.\n")
+test "parse_pawnio_status_text handles all PawnIO states" {
+    let ok = parse_pawnio_status_text("status=connected\ninstalled=1\npath=C:\\Program Files\\PawnIO\\PawnIOLib.dll\nmsg=PawnIO Ring-0 active.\n")
     assert ok.status is .Connected
     assert ok.installed
-    assert ok.exe_path.contains("HWiNFO64.EXE")
+    assert ok.dll_path.contains("PawnIOLib.dll")
 
-    let sm2 = parse_hwinfo_launch_text("status=no_sm2\ninstalled=1\npath=C:\\Program Files\\HWiNFO64\\HWiNFO64.EXE\nmsg=Enable Shared Memory Support.\n")
-    assert sm2.status is .NeedsSm2
-    assert sm2.installed
+    let adm = parse_pawnio_status_text("status=needs_admin\ninstalled=1\npath=C:\\Program Files\\PawnIO\\PawnIOLib.dll\nmsg=Administrator privileges required.\n")
+    assert adm.status is .NeedsAdmin
+    assert adm.installed
 
-    let lf = parse_hwinfo_launch_text("status=launch_failed\ninstalled=1\npath=C:\\HWiNFO64\\HWiNFO64.EXE\nmsg=Failed to launch.\n")
-    assert lf.status is .LaunchFailed
-    assert lf.installed
+    let err = parse_pawnio_status_text("status=error\ninstalled=1\npath=C:\\Program Files\\PawnIO\\PawnIOLib.dll\nmsg=Driver error.\n")
+    assert err.status is .Error
+    assert err.installed
 
-    let nf = parse_hwinfo_launch_text("status=not_found\ninstalled=0\npath=\nmsg=HWiNFO64 not found.\n")
+    let nf = parse_pawnio_status_text("status=not_found\ninstalled=0\npath=\nmsg=PawnIO driver not found.\n")
     assert nf.status is .NotFound
     assert !nf.installed
     assert nf.message.contains("not found")

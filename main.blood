@@ -241,15 +241,39 @@ pub fn main() -> u8 {
                         let _ = set_native_speaker_volume(-1, 2)
                         s.diag.spk_poll = poll_spk_status()
                     }
-                    Msg.RetryHwinfo => {
-                        s.hwinfo_launch = ensure_hwinfo_started(true)
-                        s.hwinfo_warn_dismissed = false
+                    Msg.RetryPawnIo => {
+                        s.pawnio = init_pawnio_status(true)
+                        s.pawnio_warn_dismissed = false
                         s.latest = poll_telemetry_sample(s.suite_elapsed_sec, "Idle")
-                        if s.latest.hwinfo_ok {
-                            s.hwinfo_launch.status = .Connected
+                        if s.latest.ring0_ok {
+                            s.pawnio.status = .Connected
                         }
                     }
-                    Msg.DismissHwinfoWarn => s.hwinfo_warn_dismissed = true
+                    Msg.InstallPawnIo => {
+                        if !s.pawnio_installing {
+                            if start_pawnio_install() {
+                                s.pawnio_installing = true
+                                s.pawnio.message = "Downloading & installing official signed PawnIO driver..."
+                                s.status_line = "Installing PawnIO Ring-0 driver in background..."
+                            } else {
+                                s.pawnio.message = "Failed to start PawnIO installer. Download manually from pawnio.eu."
+                            }
+                        }
+                    }
+                    Msg.RelaunchAdmin => {
+                        if relaunch_as_admin() {
+                            stop_suite(mut s)
+                            stop_battery_test(mut s, "Restarting as Administrator")
+                            cleanup_diagnostics()
+                            cmds.quit()
+                        } else {
+                            s.status_line = "UAC elevation cancelled or blocked."
+                        }
+                    }
+                    Msg.OpenPawnIoSite => {
+                        let _ = open_path_in_shell("https://pawnio.eu/")
+                    }
+                    Msg.DismissPawnIoWarn => s.pawnio_warn_dismissed = true
                     Msg.SetCpuBoostMode { mode } => {
                         let ok = apply_cpu_boost_mode(mode)
                         s.cpu_boost_mode = query_cpu_boost_mode()

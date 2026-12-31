@@ -102,6 +102,13 @@ jobs:
           if (Test-Path "oem_batteries.txt") {
             Copy-Item "oem_batteries.txt" -Destination $stage
           }
+          try {
+            Invoke-WebRequest -UseBasicParsing `
+              -Uri "https://github.com/namazso/PawnIO.Setup/releases/latest/download/PawnIO_setup.exe" `
+              -OutFile (Join-Path $stage "PawnIO_setup.exe")
+          } catch {
+            Write-Warning "Could not bundle PawnIO_setup.exe (in-app online installer still available): $_"
+          }
 
           $zipPath = Join-Path $dist "blood-stress-suite-windows-x64.zip"
           Compress-Archive -Path "$stage\*" -DestinationPath $zipPath -Force
